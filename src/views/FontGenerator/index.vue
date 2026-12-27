@@ -1,6 +1,10 @@
 <script setup>
 import { ref, watch, nextTick, computed, inject, onMounted } from 'vue'
-import { generateBitmap, generateHeader, generateBinary, CHARSETS, SCAN_MODES, FONT_SIZES, FONT_FAMILIES } from '../../utils/font_generator.js'
+import { useEntryFile } from '../../useEntryFile.js'
+import {
+  generateBitmap, generateHeader, generateBinary, forEachBitmapPixel, fontCharError, decodeFontText,
+  CHARSETS, SCAN_MODES, SCAN_DESCRIPTIONS, FONT_SIZES, FONT_FAMILIES,
+} from '../../utils/font_generator.js'
 
 const copyText = inject('copyText', () => {})
 
@@ -18,10 +22,10 @@ const threshold = ref(128)
 // 输入
 const inputText = ref('你好世界')
 const charsetSelect = ref('默认常用')
-const charCount = computed(() => {
-  const unique = new Set([...inputText.value].filter(c => c.trim()))
-  return unique.size
-})
+const inputChars = computed(() => [...new Set([...inputText.value].filter(c => c.trim()))])
+const charError = computed(() => fontCharError(inputChars.value))
+const loadError = ref('')
+watch(inputText, () => { loadError.value = '' })
 
 // 预览
 const previewChar = ref('你')
@@ -41,17 +45,20 @@ function loadCharset(replace) {
   log(`已${replace ? '加载' : '追加'}: ${charsetSelect.value}`)
 }
 
-async function loadFromFile() {
+async function loadFromFile(path) {
   try {
-    const r = await window.services.showOpenDialog({ properties: ['openFile'] })
-    if (!r?.[0]) return
-    const content = await window.services.readFile(r[0])
-    inputText.value = content.replace(/[\r\n\s]/g, '')
-    log(`已加载文件: ${r[0]}`)
+    path ??= (await window.services.showOpenDialog({ properties: ['openFile'] }))?.[0]
+    if (!path) return
+    inputText.value = decodeFontText(await window.services.readFileBuffer(path))
+    loadError.value = ''
+    log(`已加载文件: ${path}`)
   } catch (e) {
-    log(`错误: 加载文件失败 - ${e.message}`)
+    loadError.value = `加载文件失败 - ${e.message}`
+    log(`错误: ${loadError.value}`)
   }
 }
+
+useEntryFile('font-generator', loadFromFile)
 
 function clearInput() { inputText.value = '' }
 
@@ -64,10 +71,9 @@ async function pickOutputDir() {
 function drawPreview() {
   const c = previewCanvas.value
   if (!c) return
-  const char = previewChar.value[0] || ' '
+  const char = previewChar.value || ' '
   const size = fontSize.value
   const opts = getOpts()
-  const bitmap = generateBitmap(char, size, opts)
 
   const scale = Math.max(2, Math.floor(200 / size))
   const imgSize = size * scale
@@ -81,31 +87,18 @@ function drawPreview() {
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, imgSize, imgSize)
 
-  const bytesPerUnit = Math.ceil(size / 8)
+  previewInfo.value = fontCharError([char])
+  if (previewInfo.value) return
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let byteIdx, bitIdx
-      if (scanMode.value === '逐列' || scanMode.value === '列行') {
-        byteIdx = x * bytesPerUnit + Math.floor(y / 8)
-        bitIdx = y % 8
-      } else {
-        byteIdx = y * bytesPerUnit + Math.floor(x / 8)
-        bitIdx = x % 8
-      }
-      let pixelOn = false
-      if (byteIdx < bitmap.length) {
-        const bv = bitmap[byteIdx]
-        pixelOn = lsbFirst.value ? !!(bv & (1 << bitIdx)) : !!(bv & (0x80 >> bitIdx))
-      }
-      ctx.fillStyle = pixelOn ? '#000' : '#fff'
-      ctx.fillRect(x * scale, y * scale, scale - 1, scale - 1)
-      ctx.strokeStyle = '#ddd'
-      ctx.strokeRect(x * scale, y * scale, scale - 1, scale - 1)
-    }
-  }
+  const bitmap = generateBitmap(char, size, opts)
+  ctx.strokeStyle = '#ddd'
+  forEachBitmapPixel(size, opts, (x, y, index, mask) => {
+    ctx.fillStyle = (bitmap[index] & mask) ? '#000' : '#fff'
+    ctx.fillRect(x * scale, y * scale, scale - 1, scale - 1)
+    ctx.strokeRect(x * scale, y * scale, scale - 1, scale - 1)
+  })
 
-  const bytesPerChar = size * bytesPerUnit
+  const bytesPerChar = bitmap.length
   const hexData = bitmap.slice(0, 16).map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ')
   previewInfo.value = `字符: ${char} (U+${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')})\n大小: ${size}×${size}, ${bytesPerChar} 字节\n数据: ${hexData}${bitmap.length > 16 ? ' ...' : ''}`
 }
@@ -129,8 +122,9 @@ function getOpts() {
 
 async function doGenerate(what) {
   try {
-    const chars = [...new Set([...inputText.value].filter(c => c.trim()))].sort()
+    const chars = inputChars.value
     if (!chars.length) { log('请先输入字符'); return }
+    if (charError.value) { log(charError.value); return }
 
     // 清理文件名，防止路径遍历
     const safeName = baseFilename.value.replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '')
@@ -156,7 +150,7 @@ async function doGenerate(what) {
       await window.services.writeFile(path, header)
       log(`✓ C头文件已生成: ${path}`)
     } else {
-      const { buffer, charCount, bytesPerChar } = generateBinary(fontData, size)
+      const { buffer, charCount, bytesPerChar, chars: sortedChars } = generateBinary(fontData, size)
       const dir = outputDir.value || window.services.getPath('downloads')
       const base = `${dir}/${safeName}_${size}x${size}`
 
@@ -172,7 +166,22 @@ async function doGenerate(what) {
       log(`✓ 数据: ${dataPath}`)
 
       // 信息文件
-      const info = `字库信息\n分辨率: ${size}×${size}\n字符数: ${charCount}\n每字符: ${bytesPerChar} 字节\n索引大小: ${idxSize} 字节\n数据大小: ${buffer.length - idxSize} 字节\n\n字符列表:\n${[...new Set([...inputText.value].filter(c => c.trim()))].sort().join('')}\n`
+      const info = [
+        '字库信息',
+        `分辨率: ${size}×${size}`,
+        `字符数: ${charCount}`,
+        `每字符: ${bytesPerChar} 字节`,
+        `取模方式: ${opts.scanMode}（${SCAN_DESCRIPTIONS[opts.scanMode]}）`,
+        `取模方向: ${opts.lsbFirst ? '低位在前' : '高位在前'}`,
+        `点阵格式: ${opts.negative ? '阴码' : '阳码'}`,
+        '索引格式: 16 位 Unicode 小端序',
+        `索引大小: ${idxSize} 字节`,
+        `数据大小: ${buffer.length - idxSize} 字节`,
+        '',
+        '字符列表:',
+        sortedChars.join(''),
+        '',
+      ].join('\n')
       const infoPath = base + '_info.txt'
       await window.services.writeFile(infoPath, info)
       log(`✓ 信息: ${infoPath}`)
@@ -206,6 +215,7 @@ async function doGenerate(what) {
               <option v-for="m in SCAN_MODES" :key="m" :value="m">{{ m }}</option>
             </select>
           </div>
+          <div style="color:var(--text-secondary);font-size:12px;margin-bottom:8px">{{ SCAN_DESCRIPTIONS[scanMode] }}</div>
           <div class="setting-row">
             <label>分辨率:</label>
             <div class="size-buttons">
@@ -257,7 +267,7 @@ async function doGenerate(what) {
         <div class="card">
           <h4 style="margin:0 0 8px">字符预览</h4>
           <div class="preview-tools">
-            <input v-model="previewChar" maxlength="1" />
+            <input v-model="previewChar" maxlength="2" />
             <button class="btn btn-secondary btn-sm" @click="drawPreview">刷新</button>
           </div>
           <canvas ref="previewCanvas" class="preview-canvas"></canvas>
@@ -275,11 +285,13 @@ async function doGenerate(what) {
             </select>
             <button class="btn btn-secondary btn-sm" @click="loadCharset(true)">加载</button>
             <button class="btn btn-secondary btn-sm" @click="loadCharset(false)">追加</button>
-            <button class="btn btn-secondary btn-sm" @click="loadFromFile">从文件...</button>
+            <button class="btn btn-secondary btn-sm" @click="loadFromFile()">从文件...</button>
             <button class="btn btn-secondary btn-sm" @click="clearInput">清空</button>
-            <span style="color:var(--text-muted);margin-left:auto">字符数: {{ charCount }}</span>
+            <span style="color:var(--text-muted);margin-left:auto">字符数: {{ inputChars.length }}</span>
           </div>
           <textarea v-model="inputText" class="mono" rows="6" style="width:100%;font-size:13px" placeholder="输入要生成字库的汉字..."></textarea>
+          <div v-if="loadError || charError" role="alert" style="color:var(--danger);font-size:12px">{{ loadError || charError }}</div>
+          <div v-else style="color:var(--text-secondary);font-size:12px">文件须为 UTF-8 编码，16 位索引仅支持 Unicode BMP 字符。</div>
         </div>
 
         <div class="card" style="margin-bottom:12px">
@@ -297,8 +309,8 @@ async function doGenerate(what) {
         </div>
 
         <div style="display:flex;gap:8px;margin-bottom:12px">
-          <button class="btn btn-primary" @click="doGenerate('header')">生成 C 头文件 (.h)</button>
-          <button class="btn btn-secondary" @click="doGenerate('binary')">生成二进制 (.bin)</button>
+          <button class="btn btn-primary" :disabled="!!charError" @click="doGenerate('header')">生成 C 头文件 (.h)</button>
+          <button class="btn btn-secondary" :disabled="!!charError" @click="doGenerate('binary')">生成二进制 (.bin)</button>
         </div>
 
         <div class="card" style="max-height:200px;overflow:auto">

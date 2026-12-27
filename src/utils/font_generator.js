@@ -3,6 +3,57 @@
  * 使用 Canvas 渲染字符并提取像素点阵
  */
 
+export const SCAN_DESCRIPTIONS = {
+  逐列: '每列从上到下，取完一列再向右',
+  逐行: '每行从左到右，取完一行再向下',
+  行列: '横取 8 点，向下逐行，取完再向右',
+  列行: '竖取 8 点，向右逐列，取完再向下',
+}
+export const SCAN_MODES = Object.keys(SCAN_DESCRIPTIONS)
+
+// PCtoLCD2002 的行列、列行按 8 点分组，列行 + LSB 对应 SSD1306 的分页布局。
+export function forEachBitmapPixel(size, { scanMode = '逐列', lsbFirst = true }, visit) {
+  const vertical = scanMode === '逐列' || scanMode === '列行'
+  const grouped = scanMode === '行列' || scanMode === '列行'
+  const bytesPerLine = Math.ceil(size / 8)
+  for (let line = 0; line < size; line++) {
+    for (let offset = 0; offset < size; offset++) {
+      const group = Math.floor(offset / 8)
+      const index = grouped ? group * size + line : line * bytesPerLine + group
+      const bit = offset % 8
+      const mask = lsbFirst ? 1 << bit : 0x80 >> bit
+      if (vertical) visit(line, offset, index, mask)
+      else visit(offset, line, index, mask)
+    }
+  }
+}
+
+export function decodeFontText(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\s/g, '')
+  } catch {
+    throw new Error('文件包含无效的 UTF-8 字节，请先转为 UTF-8 再加载')
+  }
+}
+
+export function fontCharError(chars) {
+  for (const c of chars) {
+    const code = c.codePointAt(0)
+    if (code > 0xffff || (code >= 0xd800 && code <= 0xdfff)) {
+      return `16 位字库索引不支持 U+${code.toString(16).toUpperCase()}（${c}），请仅使用 Unicode 基本多文种平面（BMP）字符`
+    }
+    if (c.length !== 1) return '每个字模只支持一个字符'
+  }
+  return ''
+}
+
+function sortedFontChars(fontData) {
+  const chars = Object.keys(fontData)
+  const error = fontCharError(chars)
+  if (error) throw new Error(error)
+  return chars.sort()
+}
+
 /**
  * 生成单个字符的点阵数据
  * @param {string} char - 单个字符
@@ -13,8 +64,6 @@
 export function generateBitmap(char, size, opts = {}) {
   const {
     negative = true,
-    scanMode = '逐列',
-    lsbFirst = true,
     fontFamily = '"SimSun", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif',
     bold = false,
     xOffset = 0,
@@ -42,46 +91,12 @@ export function generateBitmap(char, size, opts = {}) {
   const imageData = ctx.getImageData(0, 0, size, size)
   const pixels = imageData.data
 
-  // 阳码：亮=0，暗=1
-  const isNegative = negative
-  const pixelOn = (x, y) => {
+  const bitmap = new Array(size * Math.ceil(size / 8)).fill(0)
+  forEachBitmapPixel(size, opts, (x, y, index, mask) => {
     const idx = (y * size + x) * 4
     const bright = ((pixels[idx] + pixels[idx + 1] + pixels[idx + 2]) / 3) > thresholdValue
-    return isNegative ? bright : !bright
-  }
-
-  const bytesPerUnit = Math.ceil(size / 8)
-  const bitmap = []
-
-  if (scanMode === '逐列' || scanMode === '列行') {
-    // 纵向：逐列扫描，每列从上到下分多字节
-    for (let col = 0; col < size; col++) {
-      for (let bi = 0; bi < bytesPerUnit; bi++) {
-        let byteVal = 0
-        for (let bit = 0; bit < 8; bit++) {
-          const row = bi * 8 + bit
-          if (row < size && pixelOn(col, row)) {
-            byteVal |= lsbFirst ? (1 << bit) : (0x80 >> bit)
-          }
-        }
-        bitmap.push(byteVal)
-      }
-    }
-  } else {
-    // 横向：逐行扫描，每行从左到右分多字节
-    for (let row = 0; row < size; row++) {
-      for (let bi = 0; bi < bytesPerUnit; bi++) {
-        let byteVal = 0
-        for (let bit = 0; bit < 8; bit++) {
-          const col = bi * 8 + bit
-          if (col < size && pixelOn(col, row)) {
-            byteVal |= lsbFirst ? (1 << bit) : (0x80 >> bit)
-          }
-        }
-        bitmap.push(byteVal)
-      }
-    }
-  }
+    if (negative ? bright : !bright) bitmap[index] |= mask
+  })
 
   return bitmap
 }
@@ -89,7 +104,7 @@ export function generateBitmap(char, size, opts = {}) {
 /**
  * 生成 C 头文件内容
  */
-export function generateHeader(fontData, size, opts) {
+export function generateHeader(fontData, size, opts = {}) {
   const {
     negative = true,
     scanMode = '逐列',
@@ -105,7 +120,7 @@ export function generateHeader(fontData, size, opts) {
   const macroPrefix = arrayName.toUpperCase()
   const guardName = `${macroPrefix}_H`
   const attrName = `${macroPrefix}_ATTR`
-  const sortedChars = Object.keys(fontData).sort((a, b) => a.charCodeAt(0) - b.charCodeAt(0))
+  const sortedChars = sortedFontChars(fontData)
 
   const formatType = negative ? '阴码' : '阳码'
   const bitOrder = lsbFirst ? '低位在前' : '高位在前'
@@ -116,7 +131,7 @@ export function generateHeader(fontData, size, opts) {
     ` * 字体大小: ${size}x${size} 像素`,
     ` * 每字符: ${bytesPerChar} 字节`,
     ` * 点阵格式: ${formatType}`,
-    ` * 取模方式: ${scanMode}`,
+    ` * 取模方式: ${scanMode}（${SCAN_DESCRIPTIONS[scanMode]}）`,
     ` * 取模方向: ${bitOrder}`,
     ` * 字体: ${fontFamily}${bold ? ' (粗体)' : ''}`,
     ` * 字形偏移: X=${xOffset}, Y=${yOffset}`,
@@ -145,7 +160,7 @@ export function generateHeader(fontData, size, opts) {
   for (let i = 0; i < sortedChars.length; i += 8) {
     const chunk = sortedChars.slice(i, i + 8)
     const vals = chunk.map(c => '0x' + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'))
-    lines.push(`    ${vals.join(', ')}, /* ${chunk.join('')} */`)
+    lines.push(`    ${vals.join(', ')},`)
   }
 
   lines.push('};', '', '/* 点阵数据 */', `static const uint8_t ${arrayName}_data[][${bytesPerChar}] ${attrName} = {`)
@@ -153,14 +168,14 @@ export function generateHeader(fontData, size, opts) {
   for (const c of sortedChars) {
     const bitmap = fontData[c]
     const hex = bitmap.map(b => '0x' + b.toString(16).toUpperCase().padStart(2, '0')).join(', ')
-    lines.push(`    {${hex}}, /* U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')} '${c}' */`)
+    lines.push(`    {${hex}}, /* U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')} ${JSON.stringify(c)} */`)
   }
 
   lines.push('};', '', '/* 二分查找 */',
     `static inline const uint8_t* ${arrayName}_find(uint16_t unicode) {`,
-    `    int16_t l = 0, r = ${macroPrefix}_COUNT - 1;`,
+    `    int32_t l = 0, r = ${macroPrefix}_COUNT - 1;`,
     '    while (l <= r) {',
-    '        int16_t m = (l + r) >> 1;',
+    '        int32_t m = (l + r) >> 1;',
     `        uint16_t v = ${arrayName}_unicode[m];`,
     `        if (v == unicode) return ${arrayName}_data[m];`,
     '        if (v < unicode) l = m + 1; else r = m - 1;',
@@ -178,7 +193,7 @@ export function generateHeader(fontData, size, opts) {
  * 生成二进制数据（索引+数据分离）
  */
 export function generateBinary(fontData, size) {
-  const sortedChars = Object.keys(fontData).sort((a, b) => a.charCodeAt(0) - b.charCodeAt(0))
+  const sortedChars = sortedFontChars(fontData)
   const bytesPerChar = size * Math.ceil(size / 8)
 
   // 索引区：每个字符2字节 Unicode
@@ -215,7 +230,6 @@ export const CHARSETS = {
   '时间日期': '年月日时分秒星期周一二三四五六天今明昨前后上午下晚早',
 }
 
-export const SCAN_MODES = ['逐列', '逐行', '行列', '列行']
 export const FONT_SIZES = [12, 16, 24, 32]
 export const FONT_FAMILIES = [
   { name: '宋体', value: 'SimSun' },
