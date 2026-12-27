@@ -27,6 +27,37 @@ function parseGCC(content) {
   let inMemoryConfig = false
   let inLinkerMap = false
   let currentSection = null
+  let inputSection = null
+
+  function finishInputSection() {
+    // 同名且同起址的符号也可能与其他符号共用输入段，读完整段后再决定能否借用段长。
+    if (inputSection?.symbolCount === 1 && inputSection.candidate) {
+      inputSection.candidate.size = inputSection.size
+    }
+    inputSection = null
+  }
+
+  function addSymbol(name, address, size) {
+    const input = inputSection && address >= inputSection.address &&
+      address < inputSection.address + inputSection.size ? inputSection : null
+    const category = sectionCategory(input?.name || '', currentSection)
+    const symbol = {
+      name,
+      address,
+      size: size ?? 0,
+      section: currentSection?.name || '',
+      type: category === 'code' ? '函数' : category === 'other' ? '其他' : '变量',
+      scope: 'Global'
+    }
+    symbols.push(symbol)
+    if (input) {
+      input.symbolCount++
+      if (size === undefined && input.address === address &&
+          input.name.indexOf('.', 1) > 0 && input.name.endsWith('.' + name)) {
+        input.candidate = symbol
+      }
+    }
+  }
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
@@ -73,18 +104,23 @@ function parseGCC(content) {
       // 跳过 ALIGN, FILL, ASSERT 等链接器指令
       if (/^\s*\.(?: =|\(|\*)|^\s*(?:LOAD|SORT|ABSOLUTE|ALIGN|FILL|ASSERT|BYTE|SHORT|LONG|QUAD|SQUAD|KEEP)/i.test(line)) continue
 
-      // 匹配输出段行: .section_name  0xADDR  0xSIZE
-      // GNU ld 的输入段以空格缩进，不能作为独立 section 统计，否则会重复计算大小。
-      const sectionMatch = line.match(/^\.(\S+)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)/)
-      if (sectionMatch) {
-        // 保存上一段的信息
-        if (currentSection) {
-          sections.push(currentSection)
+      // 输出段顶格，较长的段名会把地址、长度及可选的 load address 挤到下一行。
+      if (line.startsWith('.')) {
+        finishInputSection()
+        currentSection = null
+        // 即使 FLASH 从 0 开始，ELF 属性及调试信息也不占用固件空间。
+        if (/^\.(?:ARM\.attributes|comment|z?debug(?:[_.]\S*)?|stab(?:str)?)(?:\s|$)/.test(line)) continue
+
+        let header = trimmed
+        if (/^\.\S+$/.test(trimmed) && /^\s+0x[\da-f]+\s+0x[\da-f]+/i.test(lines[i + 1])) {
+          header += lines[++i]
         }
+        const sectionMatch = header.match(/^(\.\S+)\s+0x([\da-f]+)\s+0x([\da-f]+)/i)
+        if (!sectionMatch) continue
 
         const addr = parseInt(sectionMatch[2], 16)
         const size = parseInt(sectionMatch[3], 16)
-        const secName = '.' + sectionMatch[1]
+        const secName = sectionMatch[1]
 
         const sectionInfo = classifySection(secName, addr, memoryRegions)
 
@@ -97,37 +133,25 @@ function parseGCC(content) {
         }
 
         // 尝试从 .data 行提取 load address
-        const loadAddrMatch = trimmed.match(/load\s+address\s+0x([0-9a-fA-F]+)/i)
+        const loadAddrMatch = header.match(/load\s+address\s+0x([0-9a-fA-F]+)/i)
         if (loadAddrMatch) {
           currentSection.loadAddress = parseInt(loadAddrMatch[1], 16)
         }
 
+        sections.push(currentSection)
         continue
       }
 
       // 匹配符号行 (缩进行，以空格开头)
       if (line.startsWith(' ') || line.startsWith('\t')) {
-        const inputSectionMatch = trimmed.match(/^(\.\S+)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+(\S.*)$/)
-        if (inputSectionMatch) {
-          addModuleContribution(
-            modules,
-            inputSectionMatch[4],
-            inputSectionMatch[1],
-            parseInt(inputSectionMatch[3], 16),
-            currentSection
-          )
-          continue
-        }
-
-        const inputContinuationMatch = trimmed.match(/^0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+(\S.*)$/)
-        if (inputContinuationMatch && currentSection && /^\./.test(currentSection.name)) {
-          addModuleContribution(
-            modules,
-            inputContinuationMatch[3],
-            currentSection.name,
-            parseInt(inputContinuationMatch[2], 16),
-            currentSection
-          )
+        // GNU ld 把较长的输入段名独占一行，地址、大小和对象文件放在下一行。
+        const input = trimmed.match(/^(?:(\.\S+)\s+)?0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+(\S.*)$/)
+        if (input && currentSection) {
+          const name = input[1] || lines[i - 1].match(/^\s+(\.\S+)\s*$/)?.[1] || currentSection.name
+          const size = parseInt(input[3], 16)
+          finishInputSection()
+          inputSection = { name, address: parseInt(input[2], 16), size, symbolCount: 0 }
+          addModuleContribution(modules, input[4], name, size, currentSection)
           continue
         }
 
@@ -149,28 +173,14 @@ function parseGCC(content) {
 
           // 判断是否为符号（不是段名、链接器伪指令）
           if (/^[a-zA-Z_]/.test(symName) && !/^PROVIDE|^EXTERN|^PROVIDE_END|^ASSERT/.test(symName)) {
-            symbols.push({
-              name: symName,
-              address: symAddr,
-              size: 0,
-              section: currentSection ? currentSection.name : '',
-              type: '函数',
-              scope: 'Global'
-            })
+            addSymbol(symName, symAddr)
           }
         } else {
           // 可能是第二行符号定义（带有 size 的格式）
           // 某些 GCC MAP 在段行后直接列符号: main              0x08000189       0x100
           const symSizeMatch = trimmed.match(/^(\S+)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)/)
           if (symSizeMatch && !/^\./.test(symSizeMatch[1]) && /^[a-zA-Z_]/.test(symSizeMatch[1])) {
-            symbols.push({
-              name: symSizeMatch[1],
-              address: parseInt(symSizeMatch[2], 16),
-              size: parseInt(symSizeMatch[3], 16),
-              section: currentSection ? currentSection.name : '',
-              type: '函数',
-              scope: 'Global'
-            })
+            addSymbol(symSizeMatch[1], parseInt(symSizeMatch[2], 16), parseInt(symSizeMatch[3], 16))
           }
         }
         continue
@@ -179,10 +189,7 @@ function parseGCC(content) {
     }
   }
 
-  // 保存最后一个 section
-  if (currentSection) {
-    sections.push(currentSection)
-  }
+  finishInputSection()
 
   // 计算 memoryRegions 的 used 值
   for (const region of memoryRegions) {

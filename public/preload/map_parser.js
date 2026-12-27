@@ -23,17 +23,17 @@ function detectFormat(content) {
 
   const upper = content.toUpperCase()
 
+  if (/^\s*(?:MEMORY CONFIGURATION|LINKER SCRIPT AND MEMORY MAP)\s*$/m.test(upper)) {
+    return 'GCC'
+  }
+
   if (upper.includes('ARM LINKER') || upper.includes('COMPONENT SIZES')) {
     return 'Keil'
   }
 
   if (/\bIAR (?:ELF )?LINKER\b/.test(upper) || /BYTES OF READONLY\s+CODE MEMORY/.test(upper) ||
-      (upper.includes('ENTRY') && upper.includes('MODULE') && upper.includes('ADDRESS'))) {
+      /^\s*\*{3}\s+(?:ENTRY LIST|MODULE SUMMARY)\b/m.test(upper)) {
     return 'IAR'
-  }
-
-  if (upper.includes('MEMORY CONFIGURATION') || upper.includes('GNU LD')) {
-    return 'GCC'
   }
 
   return 'GCC'
@@ -83,29 +83,25 @@ function parse(content) {
  * @returns {object|null} 匹配的符号或 null
  */
 function findSymbolByAddress(symbols, targetAddr) {
-  // 精确匹配：symbol.address <= target < symbol.address + symbol.size
-  for (const sym of symbols) {
-    if (sym.size > 0 &&
-        sym.address <= targetAddr &&
-        targetAddr < sym.address + sym.size) {
-      return {
-        ...sym,
-        offset: targetAddr - sym.address
-      }
-    }
-  }
-
-  // 降级匹配：找 address <= targetAddr 的最近符号（针对 GCC size=0 的情况）
+  // Keil 的 Thumb 符号值带状态位，反查按实际指令地址计算范围和偏移。
   let floor = null
+  let floorAddress = -Infinity
   for (const sym of symbols) {
-    if (sym.address <= targetAddr) {
-      if (!floor || sym.address > floor.address) {
-        floor = sym
-      }
+    const address = sym.instructionAddress ?? sym.address
+    if (address > targetAddr) continue
+    const offset = targetAddr - address
+    if (offset < sym.size) {
+      return { ...sym, address, offset }
+    }
+
+    // 没有命中已知范围时，降级匹配不超过目标地址的最近符号。
+    if (address > floorAddress) {
+      floor = sym
+      floorAddress = address
     }
   }
 
-  return floor ? { ...floor, offset: targetAddr - floor.address, isApproximate: true } : null
+  return floor ? { ...floor, address: floorAddress, offset: targetAddr - floorAddress, isApproximate: true } : null
 }
 
 /**
@@ -170,6 +166,12 @@ function parseRemovedSections(content) {
     }
   }
 
+  if (!summary && removedSections.length) {
+    summary = {
+      count: removedSections.length,
+      totalSize: removedSections.reduce((sum, section) => sum + section.size, 0)
+    }
+  }
   return { removedSections, summary }
 }
 

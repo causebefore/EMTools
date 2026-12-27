@@ -36,7 +36,7 @@ function parseEntry(line) {
   const match = line.match(/^(.+?)\s+(0x[\da-f']+)(?:\s+(0x[\da-f']+|\d+(?:[ ']\d{3})*))?(?:\s+(\S+)\s+(\S+))?(?:\s.*)?$/i)
   if (!match) return null
   const [, name, address, size, kind, visibility] = match
-  if (name.startsWith('__')) return null
+  if (name.startsWith('__') && !/^(Code|Data|Const)$/i.test(kind)) return null
 
   let type = '数据'
   if (/^Code$/i.test(kind)) type = '函数'

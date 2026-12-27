@@ -5,6 +5,125 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const mapParser = require('../public/preload/map_parser.js')
 
+test('空输入和未识别的文件均返回完整的空分析结果', () => {
+  for (const content of ['', null, 123, 'No linker output']) {
+    assert.equal(mapParser.detectFormat(content), 'GCC')
+    assert.deepEqual(mapParser.parse(content), {
+      formatType: 'GCC', symbols: [], sections: [], modules: [], memoryRegions: [],
+      totals: {
+        code: 0, roData: 0, rwData: 0, ziData: 0,
+        flashTotal: 0, flashUsed: 0, ramTotal: 0, ramUsed: 0,
+      },
+    })
+  }
+})
+
+test('GNU ld 自定义段按内存区权限归类，区间外的符号不计入 Flash 或 RAM', () => {
+  const { sections, symbols, modules, memoryRegions, totals } = mapParser.parse(`
+Memory Configuration
+FLASH  0x08000000 0x1000 xr
+RAM    0x20000000 0x0800 xrw
+Linker script and memory map
+.config         0x08000000 0x20
+ .cfg.settings  0x08000000 0x20 io.o
+                0x08000000 settings
+.shared         0x20000000 0x08 load address 0x08000020
+ .sh.state      0x20000000 0x08 io.o
+                0x20000000 state
+.reserved       0x20000800 0x04
+                0x20000800 marker
+`)
+  assert.deepEqual(sections.map(s => [s.name, s.type, s.attributes]), [
+    ['.config', '只读数据', 'RO'], ['.shared', '数据', 'RW'], ['.reserved', '其他', ''],
+  ])
+  assert.deepEqual(symbols.map(s => [s.name, s.type, s.size]), [
+    ['settings', '变量', 32], ['state', '变量', 8], ['marker', '其他', 0],
+  ])
+  assert.deepEqual(modules, [{ name: 'io.o', code: 0, ro_data: 32, rw_data: 8, zi_data: 0 }])
+  assert.deepEqual(memoryRegions.map(r => r.used), [40, 8])
+  assert.deepEqual([totals.flashUsed, totals.ramUsed], [40, 8])
+})
+
+test('GNU ld 保留绝对符号及省略段名的对象，忽略链接指令、填充和空输入段', () => {
+  const { symbols, modules, totals } = mapParser.parse(`
+Linker script and memory map
+                0x20010000 _estack
+LOAD startup.o
+.text           0x08000000 0x20
+                0x08000000 0x10 startup.o
+                0x08000000 reset
+ .text.empty    0x08000010 0x00 empty.o
+ .gnu.linkonce.t.main 0x08000010 0x08 main.o
+                0x08000010 main
+ .text          0x08000018 0x08 .
+ *fill*         0x08000018 0x08
+                0x08000020 .=ALIGN(4)
+                0x08000020 PROVIDE (end = .)
+                0x00000000 0x00000000
+                0x00000001 1234
+.discarded
+OUTPUT(app.elf elf32-littlearm)
+`)
+  assert.deepEqual(symbols.map(s => [s.name, s.section, s.type]), [
+    ['_estack', '', '其他'], ['reset', '.text', '函数'], ['main', '.text', '函数'],
+  ])
+  assert.deepEqual(modules.map(m => [m.name, m.code]), [['startup.o', 16], ['main.o', 8]])
+  assert.equal(totals.flashUsed, 32)
+})
+
+test('Keil 仅从全局表补录缺少长度的符号，去重且不纳入大符号排名', () => {
+  const { symbols } = mapParser.parse(`
+ARM Linker, 6.18
+Local Symbols
+    private_label   0x08000000   Label
+Global Symbols
+    Module Name    Value
+    -----           -----       ----
+    Image$$RW$$Base 0x20000000   Number         0  ABSOLUTE
+    main            0x08000001   Thumb Code   32  main.o(.text)
+    main            0x08000001   Label
+    next_handler    0x08000020   Label
+    __Vectors       0x08000000   Label
+    Image$$RO$$Base  0x08000000   Label
+    flags           0x20000000   Static Data   4  main.o(.data)
+`)
+  assert.equal(symbols.length, 3)
+  assert.deepEqual(symbols[1], {
+    name: 'next_handler', address: 0x08000020, size: 0, section: '', type: '函数', scope: 'Global',
+  })
+  assert.equal(symbols[2].scope, 'Local')
+  assert.deepEqual(mapParser.getTopSymbols(symbols).map(s => s.name), ['main', 'flags'])
+})
+
+test('Keil 仅有模块明细时累计各列占用并向上推算容量', () => {
+  const { memoryRegions, totals } = mapParser.parse(`
+Image component sizes
+Code (inc. data) RO Data RW Data ZI Data Debug Object Name
+-----  --------- ------- ------- ------- ----- -----------
+65536  0  0  0  0      0  boot.o
+    0  0  8  4  32768  0  io.o
+Object Totals
+(incl. Generated)
+`)
+  assert.deepEqual(totals, {
+    code: 65536, roData: 8, rwData: 4, ziData: 32768,
+    flashTotal: 131072, flashUsed: 65548, ramTotal: 65536, ramUsed: 32772,
+  })
+  assert.deepEqual(memoryRegions.map(r => r.used), [65548, 32772])
+})
+
+test('Keil 组件总计均为零时从载入区和执行区读取实际占用', () => {
+  const { totals } = mapParser.parse(`
+ARM Linker, 6.18
+Memory Map of the image
+  Load Region LR_IROM1 (Base: 0x08000000, Size: 0x90, Max: 0x1000)
+  Execution Region RW_IRAM1 (Base: 0x20000000, Size: 0x20, Max: 0x800)
+Image component sizes
+  0  0  0  0  0  0  Grand Totals
+`)
+  assert.deepEqual([totals.flashUsed, totals.ramUsed], [144, 32])
+})
+
 test('parses GNU ld output sections without double counting input sections', () => {
   const content = `
 Memory Configuration
@@ -60,6 +179,160 @@ Linker script and memory map
   assert.equal(parsed.totals.flashUsed, 0x188 + 0x100 + 0x20 + 0x10)
   assert.equal(parsed.totals.ramUsed, 0x10 + 0x30)
   assert.ok(parsed.modules.find((module) => module.name === 'main.o'))
+  const counter = parsed.symbols.find(sym => sym.name === 'counter')
+  assert.equal(counter.type, '变量')
+  assert.equal(counter.size, 0, '没有独立输入段时不将整个 .data 的大小赋给变量')
+})
+
+test('GNU ld 识别单行和换行的独立输入段，并按实际类型列出大符号', () => {
+  const parsed = mapParser.parse(`
+Linker script and memory map
+.text           0x08004000       0x24
+ .text.startup.main
+                0x08004000       0x14 firmware.o
+                0x08004000                main
+ .rodata.palette
+                0x08004014       0x10 firmware.o
+                0x08004014                palette
+.data           0x20000000        0x4 load address 0x08004024
+ .data.counter  0x20000000        0x4 firmware.o
+                0x20000000                counter
+.bss            0x20000004     0x1000
+ .bss.buffer    0x20000004     0x1000 firmware.o
+                0x20000004                buffer
+.ARM.attributes
+                0x00000000       0x2e
+ .ARM.attributes
+                0x00000000       0x2e firmware.o
+`)
+  assert.deepEqual(mapParser.getTopSymbols(parsed.symbols).map(s => [s.name, s.type, s.size]), [
+    ['buffer', '变量', 4096],
+    ['main', '函数', 20],
+    ['palette', '变量', 16],
+    ['counter', '变量', 4],
+  ])
+  assert.equal(parsed.modules[0].ro_data, 16)
+  assert.equal(parsed.modules[0].code, 20)
+  const match = mapParser.findSymbolByAddress(parsed.symbols, 0x20001003)
+  assert.equal(match.name, 'buffer')
+  assert.equal(match.offset, 4095)
+  assert.ok(!match.isApproximate)
+})
+
+test('GNU ld 不从不匹配的输入段推断符号大小，保留显式大小', () => {
+  const { symbols } = mapParser.parse(`
+Linker script and memory map
+.bss           0x20000000   0x30
+ .bss.buf      0x20000000   0x20 main.o
+               0x20000000        alias
+               0x20000004        buf
+ other         0x20000020    0x8
+`)
+  assert.deepEqual(symbols.map(s => [s.name, s.type, s.size]), [
+    ['alias', '变量', 0],
+    ['buf', '变量', 0],
+    ['other', '变量', 8],
+  ])
+})
+
+test('GNU ld 共享输入段不能用整个段长推断首个同名函数的大小', () => {
+  // arm-none-eabi-nm -nS 显示 foo 与 bar 各 4 B，MAP 只给出了二者合计的 8 B。
+  const { symbols } = mapParser.parse(`
+Linker script and memory map
+.text           0x00000000       0x14
+ .text.foo      0x00000000        0x8 sample.o
+                0x00000000                foo
+                0x00000004                bar
+ .text.module_entry
+                0x00000008        0xc sample.o
+                0x00000008                module_entry
+`)
+  assert.deepEqual(symbols.map(s => [s.name, s.size]), [['foo', 0], ['bar', 0], ['module_entry', 12]])
+  assert.deepEqual(mapParser.getTopSymbols(symbols).map(s => s.name), ['module_entry'])
+  const match = mapParser.findSymbolByAddress(symbols, 4)
+  assert.equal(match.name, 'bar')
+  assert.equal(match.offset, 0)
+  assert.equal(match.isApproximate, true)
+})
+
+test('GNU ld 使用明确的格式标志，统计换行输出段，排除零地址上的调试信息', () => {
+  // Arm GNU Toolchain 16.2.Rel1 实编片段，ld --print-memory-usage 为 FLASH 24 B、RAM 2568 B。
+  const parsed = mapParser.parse(`
+Memory Configuration
+Name             Origin             Length             Attributes
+FLASH            0x00000000         0x00040000         xr
+RAM              0x20000000         0x00010000         xrw
+
+Linker script and memory map
+
+.text           0x00000000       0x14
+ .text.foo      0x00000000        0x8 sample.o
+                0x00000000                foo
+                0x00000004                bar
+ .text.module_entry
+                0x00000008        0xc sample.o
+                0x00000008                module_entry
+.data           0x20000000        0x4 load address 0x00000014
+ .data.counter  0x20000000        0x4 sample.o
+                0x20000000                counter
+.bss            0x20000004      0x400 load address 0x00000018
+ .bss.buffer    0x20000004      0x400 sample.o
+                0x20000004                buffer
+._user_heap_stack
+                0x20000404      0x604 load address 0x00000018
+                0x20000408                        . = ALIGN (0x8)
+ *fill*         0x20000404        0x4
+                0x20000a08                        . = (. + 0x600)
+ *fill*         0x20000408      0x600
+.debug_info     0x00000000       0xb7
+ .debug_info    0x00000000       0xb7 sample.o
+.debug_rnglists
+                0x00000000       0x1f
+ .debug_rnglists
+                0x00000000       0x1f sample.o
+.comment        0x00000000       0x45
+ .comment       0x00000000       0x45 sample.o
+.ARM.attributes
+                0x00000000       0x2e
+ .ARM.attributes
+                0x00000000       0x2e sample.o
+`)
+  assert.equal(parsed.formatType, 'GCC')
+  assert.deepEqual(parsed.symbols.map(s => s.name), ['foo', 'bar', 'module_entry', 'counter', 'buffer'])
+  assert.deepEqual(parsed.sections.map(s => s.name), ['.text', '.data', '.bss', '._user_heap_stack'])
+  assert.equal(parsed.sections.at(-1).loadAddress, 0x18)
+  assert.deepEqual([parsed.totals.flashUsed, parsed.totals.ramUsed], [24, 2568])
+  assert.deepEqual(parsed.memoryRegions.map(r => r.used), [24, 2568])
+  assert.deepEqual(parsed.modules, [{ name: 'sample.o', code: 20, ro_data: 0, rw_data: 4, zi_data: 1024 }])
+})
+
+test('Keil 保留局部变量，用 Thumb 指令地址反查函数的首尾字节', () => {
+  const { symbols } = mapParser.parse(`
+ARM Linker, 6.18
+Local Symbols
+    Symbol Name                              Value     Ov Type        Size  Object(Section)
+    main.c                                   0x00000000   Number         0  main.o ABSOLUTE
+    .text                                    0x08000100   Section      256  main.o(.text)
+    my_buffer                                0x20000001   Data          16  main.o(.bss)
+Global Symbols
+    main                                     0x08000101   Thumb Code   256  main.o(.text)
+`)
+  assert.deepEqual(symbols.map(s => [s.name, s.address, s.scope]), [
+    ['my_buffer', 0x20000001, 'Local'],
+    ['main', 0x08000101, 'Global']
+  ])
+  assert.equal(mapParser.findSymbolByAddress(symbols, 0x080000ff), null)
+  for (const offset of [0, 1, 255]) {
+    const match = mapParser.findSymbolByAddress(symbols, 0x08000100 + offset)
+    assert.equal(match.name, 'main')
+    assert.equal(match.address, 0x08000100)
+    assert.equal(match.offset, offset)
+    assert.ok(!match.isApproximate)
+  }
+  const end = mapParser.findSymbolByAddress(symbols, 0x08000200)
+  assert.equal(end.isApproximate, true)
+  assert.equal(end.offset, 256)
+  assert.equal(mapParser.findSymbolByAddress(symbols, 0x20000001).name, 'my_buffer')
 })
 
 test('parses Keil symbol sizes as decimal values', () => {
@@ -270,4 +543,13 @@ test('parseRemovedSections 无删除段', () => {
   const result = mapParser.parseRemovedSections(content)
   assert.deepStrictEqual(result.removedSections, [])
   assert.strictEqual(result.summary, null)
+})
+
+test('parseRemovedSections 无链接器汇总行时按已识别的明细统计', () => {
+  const result = mapParser.parseRemovedSections(`
+Removing Unused input sections from the image.
+  Removing a.o(.text), (512 bytes).
+  Removing b.o(.text), (100 bytes).
+`)
+  assert.deepEqual(result.summary, { count: 2, totalSize: 612 })
 })

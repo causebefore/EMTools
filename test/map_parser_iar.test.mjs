@@ -70,6 +70,19 @@ tick                     0x20000004    0x4  Data  Gb  io.o [1]`)
   assert.ok(!match.isApproximate)
 })
 
+test('IAR 保留双下划线开头的代码和数据符号', () => {
+  const { symbols } = mapParser.parse(`# IAR ELF Linker V7.70 for ARM
+*** ENTRY LIST
+Entry                      Address    Size  Type      Object
+__aeabi_memcpy          0x08004001          Code  Gb  memcpy.o [1]
+__dma_buffer            0x20000100    0x40  Data  Gb  io.o [2]
+__stack_limit           0x20002000          --    Gb  - Linker created -`)
+  assert.deepEqual(symbols.map(s => [s.name, s.address, s.size, s.type]), [
+    ['__aeabi_memcpy', 0x08004001, 0, '函数'],
+    ['__dma_buffer', 0x20000100, 64, '变量']
+  ])
+})
+
 test('IAR 保留 Code Data Const 列顺序和十进制符号长度，缺少汇总时按模块求和', () => {
   const { totals, symbols } = mapParser.parse(`IAR Linker
 *** MODULE SUMMARY
@@ -91,5 +104,17 @@ bar.o  1 024  0   4`)
   assert.deepEqual(modules, [
     { name: 'foo.o', code: 12, ro_data: 34, rw_data: 56, zi_data: 0 },
     { name: 'bar.o', code: 1024, ro_data: 0, rw_data: 4, zi_data: 0 }
+  ])
+})
+
+test('IAR 忽略缺列的模块，保留静态常量的长度和作用域', () => {
+  const { modules, symbols } = mapParser.parse(`*** MODULE SUMMARY
+Module Code Data Const
+incomplete.o  40  2
+*** ENTRY LIST
+lut  0x08000040  0x80  Const  St  filter.o [1]`)
+  assert.deepEqual(modules, [])
+  assert.deepEqual(symbols, [
+    { name: 'lut', address: 0x08000040, section: '', size: 128, type: '常量', scope: 'Static' },
   ])
 })

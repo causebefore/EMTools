@@ -27,7 +27,7 @@ function parseKeil(content) {
   let inComponentSizes = false
   let inGrandTotals = false
   let inMemoryMap = false
-  let inGlobalSymbols = false
+  let symbolScope = ''
   let componentTable = ''
   let explicitTotals = null
 
@@ -45,22 +45,23 @@ function parseKeil(content) {
       inComponentSizes = true
       inGrandTotals = false
       inMemoryMap = false
-      inGlobalSymbols = false
+      symbolScope = ''
       continue
     }
 
     if (/^Memory\s+Map\s+of\s+the\s+image/i.test(trimmed)) {
       inComponentSizes = false
       inMemoryMap = true
-      inGlobalSymbols = false
+      symbolScope = ''
       componentTable = ''
       continue
     }
 
-    if (/^Global\s+Symbols/i.test(trimmed)) {
+    const symbolHeader = trimmed.match(/^(Global|Local)\s+Symbols\b/i)
+    if (symbolHeader) {
       inComponentSizes = false
       inMemoryMap = false
-      inGlobalSymbols = true
+      symbolScope = /^Local$/i.test(symbolHeader[1]) ? 'Local' : 'Global'
       componentTable = ''
       continue
     }
@@ -180,8 +181,8 @@ function parseKeil(content) {
       if (/^0x[0-9a-fA-F]+\s+0x[0-9a-fA-F]+\s+0x[0-9a-fA-F]+/.test(trimmed)) continue
     }
 
-    // === Global Symbols 段 ===
-    if (inGlobalSymbols) {
+    // === Local / Global Symbols 段 ===
+    if (symbolScope) {
       // 跳过分隔线和表头
       if (/^-{5,}/.test(trimmed)) continue
       if (/^Symbol\s+Name/i.test(trimmed)) continue
@@ -193,7 +194,7 @@ function parseKeil(content) {
 
       // 尝试匹配: 名称 + 地址 + 类型信息 + 大小 + Object(Section)
       // 更灵活的正则
-      const symMatch = trimmed.match(/^(.+?)\s{2,}0x([0-9a-fA-F]+)\s+(.+?)\s+(\d+)\s+(\S+(?:\(.+\))?)/)
+      const symMatch = trimmed.match(/^(.+?)\s+0x([0-9a-fA-F]+)\s+(.+?)\s+(\d+)\s+(\S+(?:\(.+\))?)/)
       if (symMatch) {
         const symName = symMatch[1].trim()
         // 跳过表头文字
@@ -213,27 +214,31 @@ function parseKeil(content) {
         // 判断类型
         let symType = '数据'
         const typeInfo = symMatch[3].trim()
+        // 局部表还包含源文件名 (Number) 和整个段 (Section)，不能作为函数或变量参与排名。
+        if (symbolScope === 'Local' && !/\b(Code|Data)\b/i.test(typeInfo)) continue
         if (/Code|Thumb/i.test(typeInfo)) symType = '函数'
         if (/Data|Number/i.test(typeInfo)) symType = '变量'
 
         // 判断作用域
-        let scope = 'Global'
+        let scope = symbolScope
         if (/Local|Static/i.test(typeInfo)) scope = 'Local'
 
-        symbols.push({
+        const symbol = {
           name: symName,
           address: symAddr,
           size: symSize,
           section: section,
           type: symType,
           scope: scope
-        })
+        }
+        if (/\bThumb\s+Code\b/i.test(typeInfo)) symbol.instructionAddress = symAddr - (symAddr % 2)
+        symbols.push(symbol)
         continue
       }
 
       // 备选匹配: 宽松模式 - 仅匹配地址和名称
       const symFallback = trimmed.match(/^(.+?)\s{3,}0x([0-9a-fA-F]+)\s+/)
-      if (symFallback) {
+      if (symFallback && symbolScope === 'Global') {
         const symName = symFallback[1].trim()
         if (/[a-zA-Z_]/.test(symName) && symName.length > 1 && !/^(Image|__)/.test(symName)) {
           // 避免重复添加

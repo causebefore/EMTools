@@ -10,7 +10,7 @@
         placeholder="请选择一个 .map 文件"
         style="flex: 1; cursor: default;"
       />
-      <button class="btn btn-primary" @click="openFile" :disabled="loading">
+      <button class="btn btn-primary" @click="openFile()" :disabled="loading">
         {{ loading ? '解析中...' : '选择文件' }}
       </button>
     </div>
@@ -22,8 +22,8 @@
     </div>
 
     <!-- 错误信息 -->
-    <div v-else-if="error" class="error-card card" style="padding: 20px; border-left: 4px solid #e53935;">
-      <div style="font-weight: 600; color: #e53935; margin-bottom: 8px;">解析失败</div>
+    <div v-else-if="error" class="error-card card" style="padding: 20px; border-left: 4px solid var(--danger);">
+      <div style="font-weight: 600; color: var(--danger); margin-bottom: 8px;">解析失败</div>
       <div style="color: var(--text-secondary); font-size: 13px; white-space: pre-wrap;">{{ error }}</div>
     </div>
 
@@ -43,7 +43,7 @@
         </div>
         <div class="summary-item card" style="padding: 10px 16px; min-width: 100px; flex: 1;">
           <div class="summary-label" style="font-size: 12px; color: var(--text-muted);">Flash 占用</div>
-          <div class="summary-value" style="font-size: 16px; font-weight: 600; color: #4CAF50;">
+          <div class="summary-value" style="font-size: 16px; font-weight: 600; color: var(--success);">
             {{ formatSize(data.totals.flashUsed) }}
             <span style="font-size: 12px; font-weight: 400; color: var(--text-muted);">
               / {{ formatSize(data.totals.flashTotal) }}
@@ -53,7 +53,7 @@
         </div>
         <div class="summary-item card" style="padding: 10px 16px; min-width: 100px; flex: 1;">
           <div class="summary-label" style="font-size: 12px; color: var(--text-muted);">RAM 占用</div>
-          <div class="summary-value" style="font-size: 16px; font-weight: 600; color: #9C27B0;">
+          <div class="summary-value" style="font-size: 16px; font-weight: 600; color: var(--purple);">
             {{ formatSize(data.totals.ramUsed) }}
             <span style="font-size: 12px; font-weight: 400; color: var(--text-muted);">
               / {{ formatSize(data.totals.ramTotal) }}
@@ -128,7 +128,7 @@
               <tr v-for="sym in filteredSymbols" :key="sym.name + '_' + sym.address + '_' + sym.section">
                 <td class="mono" style="max-width: 280px; overflow: hidden; text-overflow: ellipsis;" :title="sym.name">{{ sym.name }}</td>
                 <td class="mono">{{ formatHex(sym.address) }}</td>
-                <td class="mono">{{ sym.size }}</td>
+                <td class="mono">{{ sym.size || '—' }}</td>
                 <td>{{ sym.section || '-' }}</td>
                 <td>{{ sym.type || '-' }}</td>
                 <td>{{ sym.scope || '-' }}</td>
@@ -144,19 +144,19 @@
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 16px;">
           <div class="card" style="padding: 12px 16px; text-align: center;">
             <div style="font-size: 12px; color: var(--text-muted);">Code 总计</div>
-            <div style="font-size: 18px; font-weight: 700; color: #4CAF50; margin-top: 4px;">{{ formatSize(data.totals.code) }}</div>
+            <div style="font-size: 18px; font-weight: 700; color: var(--success); margin-top: 4px;">{{ formatSize(data.totals.code) }}</div>
           </div>
           <div class="card" style="padding: 12px 16px; text-align: center;">
             <div style="font-size: 12px; color: var(--text-muted);">RO Data 总计</div>
-            <div style="font-size: 18px; font-weight: 700; color: #2196F3; margin-top: 4px;">{{ formatSize(data.totals.roData) }}</div>
+            <div style="font-size: 18px; font-weight: 700; color: var(--info); margin-top: 4px;">{{ formatSize(data.totals.roData) }}</div>
           </div>
           <div class="card" style="padding: 12px 16px; text-align: center;">
             <div style="font-size: 12px; color: var(--text-muted);">RW Data 总计</div>
-            <div style="font-size: 18px; font-weight: 700; color: #FF9800; margin-top: 4px;">{{ formatSize(data.totals.rwData) }}</div>
+            <div style="font-size: 18px; font-weight: 700; color: var(--warning); margin-top: 4px;">{{ formatSize(data.totals.rwData) }}</div>
           </div>
           <div class="card" style="padding: 12px 16px; text-align: center;">
             <div style="font-size: 12px; color: var(--text-muted);">ZI Data 总计</div>
-            <div style="font-size: 18px; font-weight: 700; color: #9C27B0; margin-top: 4px;">{{ formatSize(data.totals.ziData) }}</div>
+            <div style="font-size: 18px; font-weight: 700; color: var(--purple); margin-top: 4px;">{{ formatSize(data.totals.ziData) }}</div>
           </div>
           <div class="card" style="padding: 12px 16px; text-align: center;">
             <div style="font-size: 12px; color: var(--text-muted);">Flash 总占用</div>
@@ -191,7 +191,7 @@
                 <td class="mono" style="text-align: right;">{{ formatSize(mod.ro_data) }}</td>
                 <td class="mono" style="text-align: right;">{{ formatSize(mod.rw_data) }}</td>
                 <td class="mono" style="text-align: right;">{{ formatSize(mod.zi_data) }}</td>
-                <td class="mono" style="text-align: right; font-weight: 600; color: #4CAF50;">
+                <td class="mono" style="text-align: right; font-weight: 600; color: var(--success);">
                   {{ formatSize(moduleFlashSize(mod)) }}
                 </td>
                 <td class="mono" style="text-align: right; font-weight: 600;">
@@ -212,7 +212,7 @@
           <!-- Canvas 图例 -->
           <div class="canvas-legend" style="display: flex; gap: 20px; flex-wrap: wrap; justify-content: center; margin-top: 12px;">
             <div v-for="item in legendItems" :key="item.label" class="legend-item" style="display: flex; align-items: center; gap: 6px; font-size: 12px;">
-              <span style="display: inline-block; width: 14px; height: 14px; border-radius: 3px; background: var(--color);" :style="{ background: item.color }"></span>
+              <span style="display: inline-block; width: 14px; height: 14px; border-radius: 3px;" :style="{ background: 'var(' + item.color + ')' }"></span>
               <span>{{ item.label }}</span>
             </div>
           </div>
@@ -253,7 +253,7 @@
                 >
                   <span
                     v-if="barPercent(mod) > 15"
-                    style="position: absolute; right: 6px; line-height: 22px; font-size: 11px; color: #fff; font-weight: 600;"
+                    style="position: absolute; right: 6px; line-height: 22px; font-size: 11px; color: var(--on-accent); font-weight: 600;"
                   >{{ formatSize(mod.flashSize) }}</span>
                 </div>
               </div>
@@ -279,13 +279,14 @@
               type="text"
               placeholder="输入十六进制地址 (如 0x08001234)"
               style="flex: 1;"
+              @input="clearAddressResult"
               @keyup.enter="queryAddress"
             />
             <button class="btn btn-primary" @click="queryAddress">查询</button>
           </div>
 
           <!-- 错误信息 -->
-          <div v-if="addressError" class="error-card" style="padding: 12px; color: #e53935;">
+          <div v-if="addressError" class="error-card" style="padding: 12px; color: var(--danger);">
             {{ addressError }}
           </div>
 
@@ -305,13 +306,13 @@
                 <tr>
                   <td class="mono">{{ addressResult.name }}</td>
                   <td class="mono">{{ formatHex(addressResult.address) }}</td>
-                  <td class="mono">{{ addressResult.size }}</td>
+                  <td class="mono">{{ addressResult.size || '—' }}</td>
                   <td class="mono">{{ formatHex(addressResult.offset) }}</td>
                   <td>{{ addressResult.section || '-' }}</td>
                 </tr>
               </tbody>
             </table>
-            <div v-if="addressResult.isApproximate" style="margin-top: 8px; color: #FF9800; font-size: 12px;">
+            <div v-if="addressResult.isApproximate" style="margin-top: 8px; color: var(--warning); font-size: 12px;">
               * 降级匹配：地址不在符号范围内，显示最近的符号
             </div>
           </div>
@@ -322,7 +323,8 @@
       <div v-show="activeTab === 5" class="tab-content">
         <div class="card" style="padding: 16px;">
           <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
-            Flash 占用 Top {{ topSymbols.length }} (按符号大小排序)
+            最大符号 Top {{ topSymbols.length }}（包含 Flash 和 RAM，按大小排序）
+            <span v-if="data.formatType === 'GCC'">仅统计已标明大小或能匹配同名独立输入段的符号。</span>
           </div>
           <div style="max-height: 480px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px;">
             <table class="data-table" style="border: none;">
@@ -338,7 +340,7 @@
               <tbody>
                 <tr v-if="topSymbols.length === 0">
                   <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 40px;">
-                    无符号数据
+                    无已知大小的符号
                   </td>
                 </tr>
                 <tr v-for="sym in topSymbols" :key="sym.name + '_' + sym.address">
@@ -363,19 +365,22 @@
           <div style="display: flex; gap: 20px; margin-bottom: 16px;">
             <div class="card" style="padding: 12px 16px; flex: 1; text-align: center;">
               <div style="font-size: 12px; color: var(--text-muted);">删除段数量</div>
-              <div style="font-size: 18px; font-weight: 700; color: #4CAF50; margin-top: 4px;">
-                {{ data.removedSections?.length || 0 }}
+              <div style="font-size: 18px; font-weight: 700; color: var(--success); margin-top: 4px;">
+                {{ data.removedSummary?.count ?? 0 }}
               </div>
             </div>
             <div class="card" style="padding: 12px 16px; flex: 1; text-align: center;">
               <div style="font-size: 12px; color: var(--text-muted);">总字节数</div>
-              <div style="font-size: 18px; font-weight: 700; color: #FF9800; margin-top: 4px;">
+              <div style="font-size: 18px; font-weight: 700; color: var(--warning); margin-top: 4px;">
                 {{ formatSize(data.removedSummary?.totalSize || 0) }}
               </div>
             </div>
           </div>
 
           <!-- 表格 -->
+          <p v-if="data.removedSummary && data.removedSummary.count !== data.removedSections.length" style="color: var(--text-secondary);">
+            以上为链接器汇总，当前文件中可识别 {{ data.removedSections.length }} 条明细。
+          </p>
           <div v-if="groupedRemovedSections.length > 0" style="max-height: 440px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px;">
             <table class="data-table" style="border: none;">
               <thead>
@@ -412,7 +417,8 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { useEntryFile } from '../../useEntryFile.js'
 
 // ============================
 // 状态定义
@@ -434,8 +440,6 @@ const addressError = ref('')
 const canvasRef = ref(null)
 const canvasContainer = ref(null)
 
-let resizeObserver = null
-
 const tabs = ['符号列表', '模块统计', '内存布局图', '模块柱状图', '地址反查', '大符号', '死代码']
 
 const symbolColumns = [
@@ -447,13 +451,13 @@ const symbolColumns = [
   { key: 'scope', label: '作用域', width: '80px' }
 ]
 
-const legendItems = [
-  { label: 'Code (.text)', color: '#4CAF50' },
-  { label: 'RO Data (.rodata)', color: '#2196F3' },
-  { label: 'RW Data (.data)', color: '#FF9800' },
-  { label: 'ZI Data (.bss)', color: '#9C27B0' },
-  { label: '空闲 (Free)', color: '#E0E0E0' }
-]
+const legendItems = {
+  Code: { label: 'Code (.text)', color: '--success' },
+  RO: { label: 'RO Data (.rodata)', color: '--info' },
+  RW: { label: 'RW Data (.data)', color: '--warning' },
+  ZI: { label: 'ZI Data (.bss)', color: '--purple' },
+  空闲: { label: '空闲 (Free)', color: '--border' }
+}
 
 // ============================
 // 计算属性
@@ -589,30 +593,28 @@ function barPercent(mod) {
 function barGradient(idx) {
   const opacity = Math.max(0.35, 1 - idx * 0.035)
   const style = getComputedStyle(document.documentElement)
-  const accent = style.getPropertyValue('--accent').trim() || '#4A90D9'
+  const accent = style.getPropertyValue('--accent').trim()
   return `linear-gradient(135deg, ${accent}, ${accent}${Math.round(opacity * 255).toString(16).padStart(2, '0')})`
 }
 
-function queryAddress() {
+function clearAddressResult() {
   addressError.value = ''
   addressResult.value = null
+}
 
-  if (!addressQuery.value.trim()) {
+function queryAddress() {
+  clearAddressResult()
+  let input = addressQuery.value.trim()
+  if (isIAR.value && /^(?:0x)?[\da-f]{1,4}(?:'[\da-f]{4})+$/i.test(input)) {
+    input = input.replaceAll("'", '')
+  }
+  if (!input) {
     addressError.value = '请输入地址'
     return
   }
 
-  // 解析地址
-  let addrStr = addressQuery.value.trim()
-  if (isIAR.value && /^(?:0x)?[\da-f]{1,4}(?:'[\da-f]{4})+$/i.test(addrStr)) {
-    addrStr = addrStr.replaceAll("'", '')
-  }
-  if (addrStr.startsWith('0x') || addrStr.startsWith('0X')) {
-    addrStr = addrStr.substring(2)
-  }
-
-  const targetAddr = parseInt(addrStr, 16)
-  if (isNaN(targetAddr)) {
+  const targetAddr = parseInt(input, 16)
+  if (!/^(?:0x)?[0-9a-f]+$/i.test(input) || !Number.isSafeInteger(targetAddr)) {
     addressError.value = '无效的地址格式'
     return
   }
@@ -626,15 +628,21 @@ function queryAddress() {
   }
 }
 
-async function openFile() {
+async function openFile(path) {
   try {
-    const r = await window.services.showOpenDialog({ properties: ['openFile'] })
-    if (!r || !r[0]) return
-    filePath.value = r[0]
+    if (!path) {
+      const result = await window.services.showOpenDialog({ properties: ['openFile'] })
+      path = result?.[0]
+    }
+    if (!path) return
+    filePath.value = path
+    addressQuery.value = ''
+    clearAddressResult()
+    searchQuery.value = ''
     loading.value = true
     error.value = ''
     data.value = null
-    const raw = await window.services.parseMapFile(r[0])
+    const raw = await window.services.parseMapFile(path)
     data.value = JSON.parse(raw)
   } catch (e) {
     error.value = e.message || String(e)
@@ -643,6 +651,8 @@ async function openFile() {
     loading.value = false
   }
 }
+
+useEntryFile('map-analyzer', openFile)
 
 // ============================
 // Canvas 绘图
@@ -667,7 +677,9 @@ function drawMemoryLayout() {
   ctx.textBaseline = 'middle'
 
   const t = data.value.totals
-  const margin = { left: 60, right: 20, top: 10, bottom: 10 }
+  ctx.font = '11px sans-serif'
+  const labelWidth = Math.max(...[t.flashTotal, t.ramTotal].map(size => ctx.measureText('总计: ' + formatSize(size)).width))
+  const margin = { left: 60, right: Math.ceil(labelWidth) + 12, top: 10 }
   const barArea = width - margin.left - margin.right
   const barH = 36
   const gap = 60
@@ -675,18 +687,18 @@ function drawMemoryLayout() {
   // --- FLASH 条 ---
   const flashY = margin.top + 24
   drawBar(ctx, 'FLASH', margin.left, flashY, barArea, barH, t.flashTotal, [
-    { label: 'Code', size: t.code, color: '#4CAF50' },
-    { label: 'RO', size: t.roData, color: '#2196F3' },
-    { label: 'RW', size: isIAR.value ? 0 : t.rwData, color: '#FF9800' },
-    { label: '空闲', size: Math.max(0, t.flashTotal - t.flashUsed), color: '#E0E0E0' }
+    { label: 'Code', size: t.code },
+    { label: 'RO', size: t.roData },
+    { label: 'RW', size: isIAR.value ? 0 : t.rwData },
+    { label: '空闲', size: Math.max(0, t.flashTotal - t.flashUsed) }
   ])
 
   // --- RAM 条 ---
   const ramY = flashY + barH + gap
   drawBar(ctx, 'RAM', margin.left, ramY, barArea, barH, t.ramTotal, [
-    { label: 'RW', size: t.rwData, color: '#FF9800' },
-    { label: 'ZI', size: t.ziData, color: '#9C27B0' },
-    { label: '空闲', size: Math.max(0, t.ramTotal - t.ramUsed), color: '#E0E0E0' }
+    { label: 'RW', size: t.rwData },
+    { label: 'ZI', size: t.ziData },
+    { label: '空闲', size: Math.max(0, t.ramTotal - t.ramUsed) }
   ])
 }
 
@@ -695,7 +707,8 @@ function drawBar(ctx, title, x, y, totalWidth, barH, totalSize, segments) {
   if (effective.length === 0 || totalSize <= 0) return
 
   // 标题
-  ctx.fillStyle = '#333'
+  const style = getComputedStyle(ctx.canvas)
+  ctx.fillStyle = style.getPropertyValue('--text-primary')
   ctx.font = 'bold 14px sans-serif'
   ctx.textAlign = 'left'
   ctx.fillText(title, x - 50, y + barH / 2)
@@ -710,23 +723,22 @@ function drawBar(ctx, title, x, y, totalWidth, barH, totalSize, segments) {
     const actualW = Math.max(segW, 1)
 
     // 填充
-    ctx.fillStyle = seg.color
+    ctx.fillStyle = style.getPropertyValue(legendItems[seg.label].color)
     ctx.fillRect(drawX, y, actualW, barH)
 
     // 边框
-    ctx.strokeStyle = 'rgba(0,0,0,0.08)'
+    ctx.strokeStyle = style.getPropertyValue('--border')
     ctx.lineWidth = 0.5
     ctx.strokeRect(drawX, y, actualW, barH)
 
     // 标签 (空间足够才画)
+    ctx.fillStyle = style.getPropertyValue(seg.label === '空闲' ? '--text-primary' : '--on-accent')
     if (actualW > 50) {
-      ctx.fillStyle = '#fff'
       ctx.font = 'bold 11px sans-serif'
       ctx.textAlign = 'center'
       const label = seg.label + ' ' + formatSize(seg.size)
       ctx.fillText(label, drawX + actualW / 2, y + barH / 2)
     } else if (actualW > 20) {
-      ctx.fillStyle = '#fff'
       ctx.font = 'bold 10px sans-serif'
       ctx.textAlign = 'center'
       ctx.fillText(seg.label, drawX + actualW / 2, y + barH / 2)
@@ -736,14 +748,14 @@ function drawBar(ctx, title, x, y, totalWidth, barH, totalSize, segments) {
   }
 
   // 总大小标签在右侧
-  ctx.fillStyle = 'var(--text-secondary, #666)'
+  ctx.fillStyle = style.getPropertyValue('--text-secondary')
   ctx.font = '11px sans-serif'
   ctx.textAlign = 'left'
   ctx.fillText('总计: ' + formatSize(totalSize), drawX + 6, y + barH / 2)
 
   // 空白区域填充（浮点误差补齐）
   if (drawX < x + totalWidth) {
-    ctx.fillStyle = '#E0E0E0'
+    ctx.fillStyle = style.getPropertyValue('--border')
     ctx.fillRect(drawX, y, x + totalWidth - drawX, barH)
   }
 }
@@ -751,38 +763,13 @@ function drawBar(ctx, title, x, y, totalWidth, barH, totalSize, segments) {
 // ============================
 // 生命周期 & 监听
 // ============================
-watch(activeTab, (val) => {
-  if (val === 2) {
-    nextTick(drawMemoryLayout)
-  }
-})
-
-watch(data, () => {
-  nextTick(() => {
-    if (activeTab.value === 2) {
-      drawMemoryLayout()
-    }
-  })
-})
-
-onMounted(() => {
-  // 监听容器尺寸变化，重绘 canvas
-  if (canvasContainer.value) {
-    resizeObserver = new ResizeObserver(() => {
-      if (activeTab.value === 2) {
-        drawMemoryLayout()
-      }
-    })
-    resizeObserver.observe(canvasContainer.value)
-  }
-})
-
-onUnmounted(() => {
-  if (resizeObserver) {
-    resizeObserver.disconnect()
-    resizeObserver = null
-  }
-})
+// 文件载入后才有画布。进入图表时观察实际容器，切换页签或文件时自动断开。
+watch([canvasContainer, activeTab, data], ([container, tab, result], _, onCleanup) => {
+  if (!container || tab !== 2 || !result) return
+  const observer = new ResizeObserver(drawMemoryLayout)
+  observer.observe(container)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 </script>
 
 <style scoped>
