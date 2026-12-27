@@ -39,3 +39,16 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Test built pages in Chromium
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:e2e
+
+      - name: Setup Node.js for coverage including unloaded files
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Check JavaScript line and function coverage
+        run: npm run test:coverage

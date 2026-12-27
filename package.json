@@ -33,7 +33,9 @@
   "scripts": {
     "dev": "vite",
     "test": "node --test test/*.test.mjs",
-    "build": "vite build"
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include-all --test-coverage-include=\"src/**/*.js\" --test-coverage-include=\"public/preload/*.js\" --test-coverage-include=\"public/preload/map_parser/*.js\" --test-coverage-lines=99 --test-coverage-functions=99 test/*.test.mjs",
+    "build": "vite build",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "big.js": "^7.0.1",
@@ -41,6 +43,7 @@
     "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@playwright/test": "1.56.1",
     "@vitejs/plugin-vue": "^5.2.1",
     "utools-api-types": "^7.5.1",
     "vite": "^6.0.11"
