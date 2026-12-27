@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { onMounted, ref, defineAsyncComponent, provide } from 'vue'
+import { onMounted, ref, shallowRef, defineAsyncComponent, provide } from 'vue'
 
 declare const __APP_VERSION__: string
 const version = __APP_VERSION__
@@ -68,7 +68,7 @@ const componentMap: Record<string, any> = {
 const activeTool = ref('data-converter')
 const sidebarCollapsed = ref(false)
 const pluginReady = ref(true)
-const enterPayload = ref(null)
+const entryFile = shallowRef<{ code: string; path: string } | null>(null)
 
 const featureToTool = {
   'main': 'data-converter',
@@ -99,8 +99,9 @@ onMounted(() => {
     services.onPluginEnter((action) => {
       pluginReady.value = true
       if (action) {
-        enterPayload.value = action.payload
         const target = featureToTool[action.code] || 'data-converter'
+        const path = action.type === 'files' && action.payload?.[0]?.path
+        entryFile.value = path ? { code: target, path } : null
         if (tools.find(t => t.id === target)) {
           activeTool.value = target
           db.setItem('emtools-active-tool', target)
@@ -109,14 +110,15 @@ onMounted(() => {
     })
     services.onPluginOut(() => {
       pluginReady.value = false
-      enterPayload.value = null
+      entryFile.value = null
     })
   }
 })
 
-provide('enterPayload', enterPayload)
+provide('entryFile', entryFile)
 
 function switchTool(id: string) {
+  entryFile.value = null
   activeTool.value = id
   getDbStorage().setItem('emtools-active-tool', id)
 }
@@ -160,7 +162,9 @@ function openGitHub() {
       </div>
     </aside>
     <main class="content">
-      <component :is="componentMap[activeTool]" />
+      <KeepAlive include="HexTool">
+        <component :is="componentMap[activeTool]" />
+      </KeepAlive>
     </main>
     <Transition name="toast">
       <div v-if="toastVisible" class="toast">{{ toastMessage }}</div>
@@ -254,7 +258,7 @@ function openGitHub() {
 
 .nav-item.active {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .nav-icon {
@@ -328,7 +332,7 @@ function openGitHub() {
   left: 50%;
   transform: translateX(-50%);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   padding: 8px 24px;
   border-radius: var(--radius);
   font-size: 13px;

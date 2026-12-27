@@ -2,6 +2,16 @@
   --accent: #009688;
   --accent-light: #4DB6AC;
   --accent-dark: #00796B;
+  --on-accent: #fff;
+  --danger: #c62828;
+  --bg-danger: rgba(198, 40, 40, 0.08);
+  --warning: #ad5200;
+  --success: #2e7d32;
+  --info: #1565c0;
+  --purple: #8e24aa;
+  --selection: rgba(0, 150, 136, 0.15);
+  --search-highlight: rgba(255, 152, 0, 0.25);
+  --search-current: rgba(255, 235, 59, 0.5);
 
   --bg-primary: #fafafa;
   --bg-secondary: #f0f0f0;
@@ -29,6 +39,15 @@
     --accent: #4DB6AC;
     --accent-light: #80CBC4;
     --accent-dark: #009688;
+    --on-accent: #132724;
+    --danger: #ff8a80;
+    --bg-danger: rgba(255, 138, 128, 0.12);
+    --warning: #ffb74d;
+    --success: #81c784;
+    --info: #64b5f6;
+    --purple: #ce93d8;
+    --selection: rgba(77, 182, 172, 0.3);
+    --search-highlight: rgba(255, 193, 7, 0.35);
 
     --bg-primary: #1e1e1e;
     --bg-secondary: #252526;
@@ -154,7 +173,7 @@ h4 {
 
 .btn-primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-dark);

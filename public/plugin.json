@@ -17,7 +17,8 @@
       "cmds": [
         "Hex工具", "hex", "固件工具",
         { "type": "files", "fileType": "file",
-          "extensions": ["hex", "bin", "s19", "srec", "mot"],
+          "extensions": ["hex", "ihx", "bin", "s19", "srec", "mot"],
+          "maxLength": 1,
           "label": "打开固件文件" }
       ]
     },
@@ -43,12 +44,13 @@
         "编码转换", "GBK", "UTF8转换",
         { "type": "files", "fileType": "file",
           "extensions": ["txt", "c", "h", "cpp", "hpp", "s", "py", "js", "html", "json", "xml", "md"],
+          "maxLength": 1,
           "label": "查看文件编码" }
       ]
     },
     {
       "code": "bitfield-calculator",
-      "explain": "寄存器位域可视化/掩码生成/C代码生成",
+      "explain": "寄存器位域可视化、按位翻转和 GPIO 模板",
       "cmds": ["位域", "寄存器", "bitfield", "位域计算"]
     },
     {
@@ -58,6 +60,7 @@
         "字库", "点阵", "字库生成",
         { "type": "files", "fileType": "file",
           "extensions": ["txt"],
+          "maxLength": 1,
           "label": "加载字符集文件" }
       ]
     },
@@ -68,6 +71,7 @@
         "MAP分析", "MAP", "内存分析",
         { "type": "files", "fileType": "file",
           "extensions": ["map"],
+          "maxLength": 1,
           "label": "打开MAP文件" }
       ]
     }
