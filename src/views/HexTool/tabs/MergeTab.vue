@@ -1,17 +1,17 @@
 <script setup>
-import { ref, computed, nextTick, inject, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onDeactivated, onUnmounted } from 'vue'
+import { formatAddr, formatRange, formatSize, readFirmwareForConvert } from '../firmware.js'
 import {
   mergeFirmwareSegments,
-  parseFirmwareBytes,
-  parseNumericText,
+  parseFirmwareBase,
 } from '../../../utils/hex_filetools.js'
 import { createMergePreviewModel } from '../../../utils/merge_preview.js'
 
-const copyText = inject('copyText', () => {})
-
 // ===== 文件合并 =====
 const mergeFiles = ref([])
+const mergeError = ref('')
 const mergeMode = ref('address')
+const invalidBase = computed(() => mergeMode.value === 'address' && mergeFiles.value.find(f => f.addressError))
 const mergeOutputFmt = ref('bin')
 const mergeFillVal = ref('0xFF')
 
@@ -22,14 +22,13 @@ const MERGE_TIMELINE_WIDTH = 1000
 const MERGE_MIN_HIT_WIDTH = 10
 const mergeViewportOverride = ref(null)
 
-const activeMergeViewport = computed(() => {
+function getViewport(conflict) {
   if (!mergeFiles.value.length) return null
   if (mergeViewportOverride.value) return mergeViewportOverride.value
-  const conflict = findFirstRawConflict()
   if (conflict) return paddedRange(conflict.start, conflict.end)
   const file = mergeFiles.value[selectedMergeIdx.value] || mergeFiles.value[0]
   return rangeForFile(file, mergeFiles.value.indexOf(file))
-})
+}
 
 const mergePreview = computed(() => createMergePreviewModel(mergeFiles.value, {
   mode: mergeMode.value,
@@ -37,8 +36,7 @@ const mergePreview = computed(() => createMergePreviewModel(mergeFiles.value, {
   widthUnits: MERGE_TIMELINE_WIDTH,
   detailWidthUnits: MERGE_TIMELINE_WIDTH,
   minHitUnits: MERGE_MIN_HIT_WIDTH,
-  viewportStart: activeMergeViewport.value?.start,
-  viewportEnd: activeMergeViewport.value?.end,
+  getViewport,
 }))
 
 const mergeConflicts = computed(() => mergePreview.value.conflicts)
@@ -62,7 +60,16 @@ const mergeTooltip = ref(null)
 let mergeTooltipFrame = 0
 let pendingMergeTooltip = null
 
-const mergeDetailHeight = computed(() => Math.min(360, Math.max(138, 58 + mergePreview.value.detail.files.length * 34)))
+const detailRows = computed(() => {
+  const rows = new Map()
+  for (const block of mergePreview.value.detail.files) {
+    if (!rows.has(block.idx)) rows.set(block.idx, { ...block, blocks: [] })
+    rows.get(block.idx).blocks.push(block)
+  }
+  return [...rows.values()]
+})
+
+const mergeDetailHeight = computed(() => Math.min(360, Math.max(138, 58 + detailRows.value.length * 34)))
 
 const detailConflictsByFile = computed(() => {
   const grouped = new Map()
@@ -79,8 +86,9 @@ function toPct(value) {
   return `${value / (MERGE_TIMELINE_WIDTH / 100)}%`
 }
 
-function mergeTrackY(idx) {
-  return 46 + idx * 34
+function mergeDataSize(file) {
+  if (mergeMode.value === 'concat' || !file.ranges) return file.size
+  return file.ranges.reduce((size, [start, end]) => size + end - start, 0)
 }
 
 function tickStyle(tick, idx, ticks) {
@@ -191,9 +199,7 @@ function onMergeOverviewClick(e) {
   const rect = e.currentTarget.getBoundingClientRect()
   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
   const center = mergePreview.value.unitToAddr(ratio * MERGE_TIMELINE_WIDTH)
-  const currentRange = activeMergeViewport.value
-    ? activeMergeViewport.value.end - activeMergeViewport.value.start
-    : Math.max(1, mergePreview.value.totalRange / 4)
+  const currentRange = mergePreview.value.detail.totalRange
   mergeViewportOverride.value = clampRange(center - currentRange / 2, center + currentRange / 2)
 }
 
@@ -244,26 +250,6 @@ function rawMaxAddr() {
   return Math.max(...mergeFiles.value.map(file => file.baseAddr + file.size))
 }
 
-function findFirstRawConflict() {
-  if (mergeMode.value !== 'address' || mergeFiles.value.length < 2) return null
-  const events = []
-  for (let idx = 0; idx < mergeFiles.value.length; idx++) {
-    const file = mergeFiles.value[idx]
-    events.push({ addr: file.baseAddr, type: 'start', idx })
-    events.push({ addr: file.baseAddr + file.size, type: 'end', idx })
-  }
-  events.sort((a, b) => a.addr - b.addr || (a.type === 'end' ? -1 : 1))
-  const active = new Set()
-  let prev = events[0]?.addr ?? 0
-  for (const event of events) {
-    if (event.addr > prev && active.size > 1) return { start: prev, end: event.addr }
-    if (event.type === 'end') active.delete(event.idx)
-    else active.add(event.idx)
-    prev = event.addr
-  }
-  return null
-}
-
 // 拖拽排序
 let mergeDragIdx = null
 function onMergeDragStart(e, idx) {
@@ -296,26 +282,7 @@ function onMergeDragEnd(e) {
   mergeDragIdx = null
 }
 
-function formatSize(bytes) {
-  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB'
-  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB'
-  return bytes + ' B'
-}
-
-function formatAddr(addr) {
-  return '0x' + Number(addr || 0).toString(16).toUpperCase()
-}
-
-function formatRange(start, end) {
-  return `${formatAddr(start)} - ${formatAddr(end)}`
-}
-
 // ===== 文件合并操作 =====
-async function readFirmwareForConvert(path) {
-  const buf = await window.services.readFileBuffer(path)
-  return parseFirmwareBytes(buf, path)
-}
-
 async function mergeAddFiles() {
   const r = await window.services.showOpenDialog({
     properties: ['openFile', 'multiSelections'],
@@ -325,11 +292,11 @@ async function mergeAddFiles() {
     ],
   })
   if (!r) return
+  const failures = []
   for (const fp of r) {
     if (mergeFiles.value.some(f => f.path === fp)) continue
     try {
-      const buf = await window.services.readFileBuffer(fp)
-      const parsed = parseFirmwareBytes(buf, fp)
+      const parsed = await readFirmwareForConvert(fp)
       const name = fp.split(/[\\/]/).pop() || fp
       mergeFiles.value.push({
         path: fp,
@@ -337,10 +304,13 @@ async function mergeAddFiles() {
         size: parsed.data.length,
         baseAddr: parsed.baseAddr,
         originalBaseAddr: parsed.baseAddr,
-        endAddr: parsed.baseAddr + parsed.data.length - 1,
+        ranges: parsed.ranges,
       })
-    } catch { /* skip unreadable files */ }
+    } catch (e) {
+      failures.push(`未添加 ${fp}（${e.message}）`)
+    }
   }
+  mergeError.value = failures.join('\n')
 }
 
 function removeMergeFile(idx) {
@@ -356,30 +326,63 @@ function moveMergeFile(idx, dir) {
 
 function clearMergeFiles() {
   mergeFiles.value = []
+  mergeError.value = ''
+}
+
+function setMergeBase(file, text) {
+  file.baseAddrText = text
+  try {
+    file.baseAddr = parseFirmwareBase(text, file.originalBaseAddr, file.size)
+    file.addressError = ''
+    mergeViewportOverride.value = null
+  } catch (e) {
+    file.addressError = e.message
+  }
+}
+
+function conflictKey(conflict) {
+  return [conflict.start, conflict.end, ...conflict.fileIndexes].join(',')
 }
 
 async function doMerge() {
-  if (mergeFiles.value.length < 2) return
+  if (mergeFiles.value.length < 2 || invalidBase.value) return
+  const previous = new Set(mergeConflicts.value.map(conflictKey))
   const segments = []
   for (const f of mergeFiles.value) {
-    const parsed = await readFirmwareForConvert(f.path)
-    const hasCustomBase = f.originalBaseAddr !== undefined && f.baseAddr !== f.originalBaseAddr
-    const baseAddr = hasCustomBase ? f.baseAddr : parsed.baseAddr
-    f.baseAddr = baseAddr
-    f.originalBaseAddr = parsed.baseAddr
-    f.size = parsed.data.length
-    f.endAddr = baseAddr + parsed.data.length - 1
-    segments.push({ baseAddr, data: parsed.data })
+    try {
+      const parsed = await readFirmwareForConvert(f.path)
+      f.originalBaseAddr = parsed.baseAddr
+      f.size = parsed.data.length
+      f.ranges = parsed.ranges
+      setMergeBase(f, f.baseAddrText)
+      if (invalidBase.value) return
+      segments.push({ ...parsed, baseAddr: f.baseAddr })
+    } catch (e) {
+      mergeError.value = `合并已停止，无法读取 ${f.path}（${e.message}）`
+      return
+    }
   }
-  const merged = mergeFirmwareSegments(segments, {
-    mode: mergeMode.value,
-    outputFmt: mergeOutputFmt.value,
-    fillValueText: mergeFillVal.value,
-  })
-  const path = await window.services.showSaveDialog({ defaultPath: `merged.${merged.extension}` })
-  if (path) await window.services.writeFile(path, merged.data)
+  const changed = mergeConflicts.value.findIndex(c => !previous.has(conflictKey(c)))
+  if (changed >= 0) {
+    selectMergeConflict(changed)
+    mergeError.value = '文件重读后出现新的地址冲突，已暂停合并。请核对预览，确认允许后面的文件覆盖重叠数据后，再次点击合并并保存。'
+    return
+  }
+  try {
+    const merged = mergeFirmwareSegments(segments, {
+      mode: mergeMode.value,
+      outputFmt: mergeOutputFmt.value,
+      fillValueText: mergeFillVal.value,
+    })
+    mergeError.value = ''
+    const path = await window.services.showSaveDialog({ defaultPath: `merged.${merged.extension}` })
+    if (path) await window.services.writeFile(path, merged.data)
+  } catch (e) {
+    mergeError.value = `合并失败（${e.message}）`
+  }
 }
 
+onDeactivated(hideMergeTooltip)
 onUnmounted(() => {
   hideMergeTooltip()
 })
@@ -400,8 +403,10 @@ onUnmounted(() => {
         </select>
         <span style="color:var(--text-muted);font-size:11px">填充</span>
         <input v-model="mergeFillVal" style="width:50px" />
-        <button class="btn btn-primary btn-sm" @click="doMerge" :disabled="mergeFiles.length<2">合并并保存</button>
+        <button class="btn btn-primary btn-sm" @click="doMerge" :disabled="mergeFiles.length < 2 || !!invalidBase">合并并保存</button>
       </div>
+      <div v-if="invalidBase" role="alert" class="merge-warning-item">{{ invalidBase.name }} 的{{ invalidBase.addressError }}</div>
+      <div v-else-if="mergeError" role="alert" class="merge-warning-item">{{ mergeError }}</div>
 
       <div v-if="!mergeFiles.length" class="merge-empty">
         添加两个或更多固件文件后，这里会显示 MiniMap 总览和当前地址视窗。
@@ -426,7 +431,7 @@ onUnmounted(() => {
             <rect v-for="gap in mergePreview.gaps" :key="`mini-gap-${gap.start}`" class="merge-gap-block" :x="toPct(gap.x)" y="24" :width="toPct(gap.width)" height="24" />
             <rect
               v-for="file in mergePreview.files"
-              :key="`mini-file-${file.idx}`"
+              :key="`mini-file-${file.idx}-${file.start}`"
               class="merge-file-block"
               :class="{ active: selectedMergeIdx === file.idx }"
               :x="toPct(file.x)"
@@ -439,7 +444,7 @@ onUnmounted(() => {
             />
             <rect
               v-for="file in mergePreview.files"
-              :key="`mini-hit-${file.idx}`"
+              :key="`mini-hit-${file.idx}-${file.start}`"
               class="merge-hit-area"
               :x="toPct(file.hitX)"
               y="16"
@@ -477,16 +482,18 @@ onUnmounted(() => {
           <svg class="merge-timeline" :height="mergeDetailHeight" role="img" aria-label="文件合并详情视窗">
             <rect class="merge-track-bg" x="0" y="26" width="100%" :height="mergeDetailHeight - 54" rx="3" />
             <rect v-for="gap in mergePreview.detail.gaps" :key="`detail-gap-${gap.start}`" class="merge-gap-block" :x="toPct(gap.x)" y="26" :width="toPct(gap.width)" :height="mergeDetailHeight - 54" />
-            <g v-for="(file, rowIdx) in mergePreview.detail.files" :key="`detail-file-${file.idx}`">
+            <g v-for="(file, rowIdx) in detailRows" :key="`detail-file-${file.idx}`">
               <rect class="merge-file-track-bg" x="0" :y="detailTrackY(rowIdx)" width="100%" height="20" rx="3" />
-              <rect class="merge-file-track-block" :class="{ active: selectedMergeIdx === file.idx }" :x="toPct(file.x)" :y="detailTrackY(rowIdx)" :width="toPct(file.width)" height="20" :fill="file.color" @mousemove="showMergeFileTooltip($event, file)" @click="selectMergeFile(file.idx)" />
-              <rect class="merge-hit-area" :x="toPct(file.hitX)" :y="detailTrackY(rowIdx) - 5" :width="toPct(file.hitWidth)" height="30" @mousemove="showMergeFileTooltip($event, file)" @click="selectMergeFile(file.idx)" />
+              <template v-for="block in file.blocks" :key="block.start">
+                <rect class="merge-file-track-block" :class="{ active: selectedMergeIdx === file.idx }" :x="toPct(block.x)" :y="detailTrackY(rowIdx)" :width="toPct(block.width)" height="20" :fill="file.color" @mousemove="showMergeFileTooltip($event, block)" @click="selectMergeFile(file.idx)" />
+                <rect class="merge-hit-area" :x="toPct(block.hitX)" :y="detailTrackY(rowIdx) - 5" :width="toPct(block.hitWidth)" height="30" @mousemove="showMergeFileTooltip($event, block)" @click="selectMergeFile(file.idx)" />
+              </template>
               <rect v-for="conflict in detailConflictsForFile(file.idx)" :key="`detail-conflict-${file.idx}-${conflict.start}`" class="merge-conflict-block" :x="toPct(conflict.x)" :y="detailTrackY(rowIdx)" :width="toPct(conflict.width)" height="20" @mousemove="showMergeConflictTooltip($event, conflict)" />
             </g>
             <line class="merge-axis-line" x1="0" :y1="mergeDetailHeight - 22" x2="100%" :y2="mergeDetailHeight - 22" />
             <line v-for="tick in mergePreview.detail.ticks" :key="`detail-tick-${tick.addr}`" class="merge-axis-tick" :x1="toPct(tick.x)" :y1="mergeDetailHeight - 26" :x2="toPct(tick.x)" :y2="mergeDetailHeight - 18" />
           </svg>
-          <div v-for="(file, rowIdx) in mergePreview.detail.files" :key="`detail-label-${file.idx}`" class="merge-track-title merge-track-title-file" :style="{ top: detailTrackY(rowIdx) + 1 + 'px', borderColor: file.color }">
+          <div v-for="(file, rowIdx) in detailRows" :key="`detail-label-${file.idx}`" class="merge-track-title merge-track-title-file" :style="{ top: detailTrackY(rowIdx) + 1 + 'px', borderColor: file.color }">
             {{ file.idx + 1 }}. {{ file.name }}
           </div>
           <div v-for="(tick, tickIdx) in mergePreview.detail.ticks" :key="`detail-label-${tick.addr}`" class="merge-tick-label mono" :style="{ ...tickStyle(tick, tickIdx, mergePreview.detail.ticks), top: mergeDetailHeight - 18 + 'px' }">
@@ -519,9 +526,12 @@ onUnmounted(() => {
             <span v-else style="width:18px"></span>
             <span class="mono" style="width:20px;color:var(--text-muted);font-size:11px">{{ idx + 1 }}</span>
             <span class="merge-filename" :title="f.path">{{ f.name }}</span>
-            <span class="mono" style="width:80px;font-size:11px">{{ formatSize(f.size) }}</span>
-            <input :value="'0x' + f.baseAddr.toString(16).toUpperCase()" class="mono merge-addr-input" style="width:130px;font-size:11px" @click.stop @change="f.baseAddr = parseNumericText($event.target.value, f.baseAddr); mergeViewportOverride = null" />
-            <button class="btn btn-sm" style="width:22px;padding:0;font-size:12px;color:#e74c3c;flex-shrink:0" title="移除" @click.stop="removeMergeFile(idx)">&#10005;</button>
+            <span class="mono" style="width:80px;font-size:11px">{{ formatSize(mergeDataSize(f)) }}</span>
+            <input :value="f.baseAddrText ?? formatAddr(f.baseAddr)" :placeholder="formatAddr(f.originalBaseAddr)"
+              :disabled="mergeMode === 'concat'" :aria-invalid="!!f.addressError"
+              class="mono merge-addr-input" style="width:130px;font-size:11px"
+              @click.stop @input="setMergeBase(f, $event.target.value)" />
+            <button class="btn btn-sm" style="width:22px;padding:0;font-size:12px;color:var(--danger);flex-shrink:0" title="移除" @click.stop="removeMergeFile(idx)">&#10005;</button>
           </div>
         </div>
 
@@ -594,7 +604,7 @@ onUnmounted(() => {
 .merge-map-toolbar .btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .merge-scale-note {
   color: var(--text-muted);
@@ -672,10 +682,10 @@ onUnmounted(() => {
 }
 .merge-conflict-item:hover,
 .merge-conflict-item.selected {
-  background: rgba(231, 76, 60, 0.08);
+  background: var(--bg-danger);
 }
 .merge-conflict-item strong {
-  color: #e74c3c;
+  color: var(--danger);
   font-size: 12px;
 }
 .merge-conflict-item span {
@@ -729,7 +739,7 @@ onUnmounted(() => {
 }
 .merge-file-block.active,
 .merge-file-track-block.active {
-  stroke: #1e88e5;
+  stroke: var(--info);
   stroke-width: 2;
 }
 .merge-conflict-block {
@@ -742,7 +752,7 @@ onUnmounted(() => {
 }
 .merge-viewport-frame {
   fill: rgba(30, 136, 229, 0.11);
-  stroke: #1e88e5;
+  stroke: var(--info);
   stroke-width: 2;
   pointer-events: none;
 }
@@ -789,8 +799,8 @@ onUnmounted(() => {
 }
 .merge-tooltip {
   position: absolute;
-  background: rgba(0,0,0,0.85);
-  color: #eee;
+  background: var(--text-primary);
+  color: var(--bg-card);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -803,7 +813,7 @@ onUnmounted(() => {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 }
 .merge-tooltip.is-conflict {
-  border-left: 3px solid #e74c3c;
+  border-left: 3px solid var(--danger);
 }
 .merge-warnings {
   margin-top: 6px;
@@ -813,11 +823,13 @@ onUnmounted(() => {
 }
 .merge-warning-item {
   font-size: 11px;
-  color: #e74c3c;
-  background: rgba(231,76,60,0.08);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  background: var(--bg-danger);
   padding: 3px 8px;
   border-radius: 4px;
-  border-left: 3px solid #e74c3c;
+  border-left: 3px solid var(--danger);
 }
 .merge-file-list {
   border: 1px solid var(--border);

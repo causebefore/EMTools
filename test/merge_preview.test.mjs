@@ -4,8 +4,27 @@ import assert from 'node:assert/strict'
 import {
   createMergePreviewModel,
 } from '../src/utils/merge_preview.js'
+import { parseIntelHex } from '../src/utils/hextools.js'
 
 const colors = ['#3498db', '#e67e22', '#2ecc71']
+
+test('sparse address preview distinguishes gaps from data in both overview and detail', () => {
+  const sparse = parseIntelHex(':01000000AA55\n:01000200CC31\n:00000001FF')
+  const middle = { baseAddr: 1, size: 1 }
+  for (const pair of [[sparse, middle], [middle, sparse]]) {
+    const model = createMergePreviewModel(pair)
+    assert.equal(model.totalData, 3)
+    for (const view of [model, model.detail]) {
+      assert.deepEqual(view.conflicts, [])
+      assert.deepEqual(view.gaps, [])
+    }
+  }
+  const model = createMergePreviewModel([{ ...sparse, baseAddr: 0x100 }, { baseAddr: 0x102, size: 1 }])
+  assert.equal(model.gapSize, 1)
+  assert.deepEqual(model.gaps.map(g => [g.start, g.end]), [[0x101, 0x102]])
+  assert.deepEqual(model.conflicts.map(c => [c.start, c.end]), [[0x102, 0x103]])
+  assert.equal(createMergePreviewModel([sparse, middle], { mode: 'concat' }).totalData, 4)
+})
 
 test('builds addressed file, gap, conflict, and tick segments', () => {
   const model = createMergePreviewModel([
@@ -42,6 +61,24 @@ test('builds concatenation preview as continuous output offsets', () => {
   ])
   assert.deepEqual(model.gaps, [])
   assert.deepEqual(model.conflicts, [])
+  assert.deepEqual([-1, 400, 1100].map(model.unitToAddr), [0, 4, 10])
+})
+
+test('detail ending inside a gap shows the unoccupied tail even if no file is visible', () => {
+  const files = [{ baseAddr: 0, size: 4 }, { baseAddr: 16, size: 4 }]
+  const { detail } = createMergePreviewModel(files, { viewportStart: 2, viewportEnd: 10 })
+  assert.deepEqual(detail.gaps, [{ start: 4, end: 10, endInclusive: 9, size: 6, x: 250, width: 750 }])
+  const gap = createMergePreviewModel(files, { viewportStart: 5, viewportEnd: 9 }).detail
+  assert.deepEqual(gap.files, [])
+  assert.deepEqual(gap.gaps, [{ start: 5, end: 9, endInclusive: 8, size: 4, x: 0, width: 1000 }])
+})
+
+test('a reversed viewport resets to the full range and limited ticks retain both ends', () => {
+  const files = Array.from({ length: 5 }, (_, i) => ({ baseAddr: i * 0x1000, size: 16 }))
+  const model = createMergePreviewModel(files, { viewportStart: 16, viewportEnd: 8, maxTicks: 4 })
+  assert.deepEqual([model.viewport.start, model.viewport.end], [0, 0x4010])
+  assert.deepEqual(model.ticks.map(tick => tick.addr), [0, 0x1010, 0x3000, 0x4010])
+  assert.deepEqual([-1, 1001].map(model.unitToAddr), [0, 0x4010])
 })
 
 test('compresses huge addressed gaps by default for readable timeline layout', () => {
@@ -115,6 +152,17 @@ test('clips detail conflicts to the active viewport', () => {
   ])
 })
 
+test('focusing the first collision overrides the manual viewport and clips both tracks', () => {
+  const model = createMergePreviewModel([
+    { name: 'a.bin', baseAddr: 0, size: 10 },
+    { name: 'b.bin', baseAddr: 5, size: 10 },
+    { name: 'c.bin', baseAddr: 13, size: 3 },
+  ], { getViewport: firstConflict => firstConflict, viewportStart: 13, viewportEnd: 15 })
+  assert.deepEqual([model.viewport.start, model.viewport.end], [5, 10])
+  assert.deepEqual(model.detail.files.map(file => [file.name, file.size]), [['a.bin', 5], ['b.bin', 5]])
+  assert.deepEqual(model.detail.ticks.map(tick => tick.addr), [5, 6, 7, 8, 9, 10])
+})
+
 test('detects contained and multi-file overlapping conflict ranges', () => {
   const model = createMergePreviewModel([
     { name: 'large.hex', baseAddr: 0x1000, size: 0x500 },
@@ -141,6 +189,7 @@ test('empty preview detail has a complete address range shape', () => {
 
   assert.equal(model.files.length, 0)
   assert.equal(model.detail.maxInclusive, 0)
+  assert.equal(model.unitToAddr(500), 0)
 })
 
 test('compressed preview can map clicked timeline units back to addresses', () => {

@@ -3,10 +3,11 @@ import { ref, provide } from 'vue'
 import EditorTab from './tabs/EditorTab.vue'
 import FiletoolsTab from './tabs/FiletoolsTab.vue'
 import MergeTab from './tabs/MergeTab.vue'
-import {
-  convertFirmware,
-  parseFirmwareBytes,
-} from '../../utils/hex_filetools.js'
+import { readFirmwareForConvert } from './firmware.js'
+import { convertFirmware } from '../../utils/hex_filetools.js'
+import { useEntryFile } from '../../useEntryFile.js'
+
+defineOptions({ name: 'HexTool' })
 
 const activeTab = ref('editor')
 
@@ -15,35 +16,66 @@ const filePath = ref('')
 const fileData = ref(new Uint8Array(0))
 const fileBaseAddr = ref(0)
 const fileFormat = ref('bin')
+const fileError = ref('')
+let metadata = {}
+let dirty = false
 
 // ===== 编辑器操作 =====
-async function openFile() {
-  try {
-    const result = await window.services.showOpenDialog({ properties: ['openFile'] })
-    if (!result?.[0]) return
-    filePath.value = result[0]
-
-    const buf = await window.services.readFileBuffer(result[0])
-    const parsed = parseFirmwareBytes(buf, result[0])
-    fileData.value = parsed.data
-    fileBaseAddr.value = parsed.baseAddr
-    fileFormat.value = formatFromPath(result[0])
-  } catch (e) { console.error(e) }
+function onByteEdited(offset) {
+  dirty = true
+  // 用户主动写入空隙（包括写入 00）时，另存也要保留这个地址。
+  const ranges = metadata.ranges
+  if (ranges && !ranges.some(([start, end]) => offset >= start && offset < end)) {
+    ranges.push([offset, offset + 1])
+    ranges.sort((a, b) => a[0] - b[0])
+  }
 }
+
+async function openFile(path) {
+  try {
+    if (!path) {
+      const result = await window.services.showOpenDialog({ properties: ['openFile'] })
+      if (!result?.[0]) return
+      path = result[0]
+    }
+    if (dirty && !window.confirm('当前文件有未保存的修改，确定放弃修改并打开所选文件吗？')) return
+    const { data, baseAddr, ...entry } = await readFirmwareForConvert(path)
+    filePath.value = path
+    fileData.value = data
+    fileBaseAddr.value = baseAddr
+    fileFormat.value = formatFromPath(path)
+    metadata = entry
+    dirty = false
+    fileError.value = ''
+  } catch (e) {
+    fileError.value = `打开失败 ${path || ''}（${e.message}）`
+  }
+}
+
+useEntryFile('hex-tool', path => {
+  activeTab.value = 'editor'
+  return openFile(path)
+})
 
 async function saveFile() {
   if (!fileData.value.length) return
-  const path = await window.services.showSaveDialog({ defaultPath: filePath.value || 'output.bin' })
-  if (!path) return
-  const fmt = formatFromPath(path) || fileFormat.value || 'bin'
-  const converted = convertFirmware(
-    { baseAddr: fileBaseAddr.value, data: fileData.value },
-    { outputFmt: fmt, baseAddrText: toHexText(fileBaseAddr.value) },
-  )
-  await window.services.writeFile(path, converted.data)
+  try {
+    const path = await window.services.showSaveDialog({ defaultPath: filePath.value || 'output.bin' })
+    if (!path) return
+    const fmt = formatFromPath(path) || fileFormat.value || 'bin'
+    const converted = convertFirmware(
+      { ...metadata, baseAddr: fileBaseAddr.value, data: fileData.value },
+      { outputFmt: fmt },
+    )
+    await window.services.writeFile(path, converted.data)
+    dirty = false
+    fileError.value = ''
+  } catch (e) {
+    fileError.value = `保存失败（${e.message}）`
+  }
 }
 
-provide('hexState', { fileData, filePath, fileBaseAddr, fileFormat, openFile, saveFile })
+provide('hexState', { fileData, filePath, fileBaseAddr, fileError, openFile, saveFile, onByteEdited })
 
 function formatFromPath(path) {
   const ext = path.split('.').pop()?.toLowerCase()
@@ -51,10 +83,6 @@ function formatFromPath(path) {
   if (ext === 's19' || ext === 'srec' || ext === 'mot') return 's19'
   if (ext === 'bin') return 'bin'
   return ''
-}
-
-function toHexText(value) {
-  return '0x' + Number(value || 0).toString(16).toUpperCase()
 }
 </script>
 
@@ -68,14 +96,11 @@ function toHexText(value) {
       <button :class="{ active: activeTab === 'merge' }" class="tab-btn" @click="activeTab = 'merge'">文件合并</button>
     </div>
 
-    <!-- Hex编辑器 -->
-    <EditorTab v-if="activeTab === 'editor'" />
-
-    <!-- 文件工具 -->
-    <FiletoolsTab v-if="activeTab === 'filetools'" />
-
-    <!-- 文件合并 -->
-    <MergeTab v-if="activeTab === 'merge'" />
+    <KeepAlive>
+      <EditorTab v-if="activeTab === 'editor'" />
+      <FiletoolsTab v-else-if="activeTab === 'filetools'" />
+      <MergeTab v-else />
+    </KeepAlive>
   </div>
 </template>
 

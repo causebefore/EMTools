@@ -1,4 +1,5 @@
 import {
+  checkAddressRange,
   detectAndParse,
   generateIntelHex,
   generateSrec,
@@ -10,17 +11,25 @@ const textDecoder = new TextDecoder('utf-8', { fatal: false })
 
 export function parseNumericText(text, fallback = 0) {
   const raw = String(text ?? '').trim()
-  if (!raw) return fallback
+  if (!/^[-+]?(?:0x[0-9a-f]+|\d+)$/i.test(raw)) return fallback
   const radix = /^[-+]?0x/i.test(raw) ? 16 : 10
   const normalized = raw.replace(/^([-+]?)0x/i, '$1')
   const value = parseInt(normalized, radix)
   return Number.isFinite(value) ? value : fallback
 }
 
+export function parseFirmwareBase(text, originalBase, size) {
+  const raw = String(text ?? '').trim()
+  const base = raw ? parseNumericText(raw, NaN) : originalBase
+  if (Number.isNaN(base)) throw new Error('基地址请使用十进制整数或 0x 开头的十六进制整数')
+  return checkAddressRange(base, size)
+}
+
 export function parseFirmwareBytes(bytes, filename = '') {
   const buffer = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0)
   const ext = filename.split('.').pop()?.toLowerCase() || ''
 
+  if (ext === 'bin') return { baseAddr: 0, data: buffer }
   if (ext === 'hex' || ext === 'ihx') {
     return parseIntelHex(textDecoder.decode(buffer))
   }
@@ -38,18 +47,15 @@ export function parseFirmwareBytes(bytes, filename = '') {
 
 export function convertFirmware(parsed, options = {}) {
   const outputFmt = options.outputFmt || 'hex'
-  const hasBaseOverride = String(options.baseAddrText ?? '').trim() !== ''
-  const base = hasBaseOverride
-    ? parseNumericText(options.baseAddrText, parsed.baseAddr || 0)
-    : (parsed.baseAddr || 0)
+  const base = parseFirmwareBase(options.baseAddrText, parsed.baseAddr ?? 0, parsed.data.length)
 
   if (outputFmt === 'bin') {
     return { extension: 'bin', baseAddr: base, data: parsed.data }
   }
   if (outputFmt === 's19') {
-    return { extension: 's19', baseAddr: base, data: generateSrec(parsed.data, base) }
+    return { extension: 's19', baseAddr: base, data: generateSrec(parsed.data, base, parsed) }
   }
-  return { extension: 'hex', baseAddr: base, data: generateIntelHex(parsed.data, base) }
+  return { extension: 'hex', baseAddr: base, data: generateIntelHex(parsed.data, base, parsed) }
 }
 
 export function sliceBuffer(buffer, options = {}) {
@@ -161,14 +167,22 @@ export function mergeFirmwareSegments(segments, options = {}) {
       offset += segment.data.length
     }
   } else {
-    const minAddr = Math.min(...items.map(segment => segment.baseAddr || 0))
-    const maxAddr = Math.max(...items.map(segment => (segment.baseAddr || 0) + segment.data.length))
+    for (const segment of items) checkAddressRange(segment.baseAddr ?? 0, segment.data.length)
+    const minAddr = Math.min(...items.map(segment => segment.baseAddr ?? 0))
+    const maxAddr = Math.max(...items.map(segment => (segment.baseAddr ?? 0) + segment.data.length))
     const fillValue = parseNumericText(options.fillValueText, 0xFF) & 0xFF
     baseAddr = minAddr
     merged = new Uint8Array(maxAddr - minAddr)
     merged.fill(fillValue)
     for (const segment of items) {
-      merged.set(segment.data, (segment.baseAddr || 0) - minAddr)
+      const offset = (segment.baseAddr ?? 0) - minAddr
+      if (!segment.ranges) {
+        merged.set(segment.data, offset)
+        continue
+      }
+      for (const [start, end] of segment.ranges) {
+        merged.set(segment.data.subarray(start, end), offset + start)
+      }
     }
   }
 

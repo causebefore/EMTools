@@ -1,20 +1,19 @@
 <script setup>
-import { ref, computed, inject } from 'vue'
+import { ref, computed } from 'vue'
+import { formatAddr, formatRange, formatSize, readFirmwareForConvert } from '../firmware.js'
 import {
   buildFillPreview,
   buildSlicePreview,
   convertFirmware,
   fillBuffer,
-  parseFirmwareBytes,
   sliceBuffer,
 } from '../../../utils/hex_filetools.js'
-
-const copyText = inject('copyText', () => {})
 
 // ===== 文件工具 =====
 const convInputPath = ref('')
 const convOutputFmt = ref('hex')
-const convBaseAddr = ref('0x08000000')
+const convBaseAddr = ref('')
+const fileError = ref('')
 const sliceInputPath = ref('')
 const sliceFileSize = ref(0)
 const sliceStart = ref('0x0')
@@ -38,99 +37,89 @@ const fillPreview = computed(() => buildFillPreview(fillFileSize.value, {
   position: fillPos.value,
 }))
 
-function formatSize(bytes) {
-  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB'
-  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB'
-  return bytes + ' B'
-}
-
-function formatAddr(addr) {
-  return '0x' + Number(addr || 0).toString(16).toUpperCase()
-}
-
-function formatRange(start, end) {
-  return `${formatAddr(start)} - ${formatAddr(end)}`
-}
-
-function toHexText(value) {
-  return '0x' + Number(value || 0).toString(16).toUpperCase()
-}
-
 // ===== 文件工具操作 =====
 async function selectConvFile() {
   try {
     const r = await window.services.showOpenDialog({ properties: ['openFile'] })
-    if (r?.[0]) convInputPath.value = r[0]
-  } catch (e) { console.error(e) }
+    if (!r?.[0]) return
+    convInputPath.value = r[0]
+    convBaseAddr.value = ''
+    fileError.value = ''
+  } catch (e) { fileError.value = e.message }
 }
 
 async function selectSliceFile() {
   try {
     const r = await window.services.showOpenDialog({ properties: ['openFile'] })
     if (r?.[0]) {
-      sliceInputPath.value = r[0]
       const buf = await window.services.readFileBuffer(r[0])
+      sliceInputPath.value = r[0]
       sliceFileSize.value = buf.length
-      sliceEnd.value = toHexText(buf.length)
+      sliceEnd.value = formatAddr(buf.length)
+      fileError.value = ''
     }
-  } catch (e) { console.error(e) }
+  } catch (e) { fileError.value = e.message }
 }
 
 async function selectFillFile() {
   try {
     const r = await window.services.showOpenDialog({ properties: ['openFile'] })
     if (r?.[0]) {
-      fillInputPath.value = r[0]
       const buf = await window.services.readFileBuffer(r[0])
+      fillInputPath.value = r[0]
       fillFileSize.value = buf.length
-      fillSize.value = toHexText(buf.length)
+      fillSize.value = formatAddr(buf.length)
+      fileError.value = ''
     }
-  } catch (e) { console.error(e) }
-}
-
-async function readFirmwareForConvert(path) {
-  const buf = await window.services.readFileBuffer(path)
-  return parseFirmwareBytes(buf, path)
+  } catch (e) { fileError.value = e.message }
 }
 
 async function doFileConvert() {
   if (!convInputPath.value) return
-  const parsed = await readFirmwareForConvert(convInputPath.value)
-  const converted = convertFirmware(parsed, {
-    outputFmt: convOutputFmt.value,
-    baseAddrText: convBaseAddr.value,
-  })
-  const path = await window.services.showSaveDialog({ defaultPath: `output.${converted.extension}` })
-  if (path) await window.services.writeFile(path, converted.data)
+  try {
+    const parsed = await readFirmwareForConvert(convInputPath.value)
+    const converted = convertFirmware(parsed, {
+      outputFmt: convOutputFmt.value,
+      baseAddrText: convOutputFmt.value === 'bin' ? '' : convBaseAddr.value,
+    })
+    fileError.value = ''
+    const path = await window.services.showSaveDialog({ defaultPath: `output.${converted.extension}` })
+    if (path) await window.services.writeFile(path, converted.data)
+  } catch (e) { fileError.value = `转换失败（${e.message}）` }
 }
 
-async function doSlice() {
-  if (!sliceInputPath.value) return
-  const buf = await window.services.readFileBuffer(sliceInputPath.value)
-  const sliced = sliceBuffer(buf, {
+async function saveBinary(inputPath, defaultPath, action, transform) {
+  if (!inputPath) return
+  fileError.value = ''
+  try {
+    const data = transform(await window.services.readFileBuffer(inputPath))
+    const path = await window.services.showSaveDialog({ defaultPath })
+    if (path) await window.services.writeFile(path, data)
+  } catch (e) {
+    fileError.value = `${action}失败（${e.message}）`
+  }
+}
+
+function doSlice() {
+  return saveBinary(sliceInputPath.value, 'slice.bin', '切片', buf => sliceBuffer(buf, {
     startText: sliceStart.value,
     endText: sliceEnd.value,
     lengthText: sliceLength.value,
-  })
-  const path = await window.services.showSaveDialog({ defaultPath: 'slice.bin' })
-  if (path) await window.services.writeFile(path, sliced)
+  }))
 }
 
-async function doFill() {
-  if (!fillInputPath.value) return
-  const buf = await window.services.readFileBuffer(fillInputPath.value)
-  const result = fillBuffer(buf, {
+function doFill() {
+  return saveBinary(fillInputPath.value, 'filled.bin', '填充', buf => fillBuffer(buf, {
     sizeText: fillSize.value,
     fillValueText: fillValue.value,
     position: fillPos.value,
-  })
-  const path = await window.services.showSaveDialog({ defaultPath: 'filled.bin' })
-  if (path) await window.services.writeFile(path, result)
+  }))
 }
 </script>
 
 <template>
   <div class="filetools-page">
+    <div v-if="fileError" role="alert" class="danger">{{ fileError }}</div>
     <div class="card filetool-card">
       <div class="filetool-head">
         <h4>格式转换</h4>
@@ -144,12 +133,12 @@ async function doFill() {
         <label>输出格式</label>
         <select v-model="convOutputFmt"><option value="hex">Intel HEX</option><option value="s19">Motorola S19</option><option value="bin">BIN</option></select>
         <label>基地址</label>
-        <input v-model="convBaseAddr" placeholder="基地址" style="width:120px" />
+        <input v-model="convBaseAddr" placeholder="留空沿用原地址" style="width:140px" :disabled="convOutputFmt === 'bin'" />
       </div>
       <div class="convert-summary">
         <span>{{ convInputPath ? '已选择输入文件' : '等待选择输入文件' }}</span>
         <strong>{{ convOutputFmt.toUpperCase() }}</strong>
-        <span class="mono">base {{ convBaseAddr }}</span>
+        <span v-if="convOutputFmt !== 'bin'" class="mono">基地址 {{ convBaseAddr || '沿用原地址（BIN 输入为 0）' }}</span>
       </div>
     </div>
 
@@ -292,34 +281,32 @@ async function doFill() {
   );
 }
 .range-selected {
-  background: #1e88e5;
+  background: var(--info);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 .fill-segment {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--on-accent);
   font-size: 11px;
   white-space: nowrap;
 }
 .data-area {
-  background: #3498db;
+  background: var(--info);
 }
 .fill-area {
   color: var(--text-secondary);
   background: repeating-linear-gradient(
     -45deg,
-    rgba(0, 150, 136, 0.2) 0,
-    rgba(0, 150, 136, 0.2) 5px,
-    rgba(0, 150, 136, 0.08) 5px,
-    rgba(0, 150, 136, 0.08) 10px
+    var(--selection) 0 5px,
+    var(--bg-hover) 5px 10px
   );
 }
 .fill-preview.truncate .data-area {
-  background: #e67e22;
+  background: var(--warning);
 }
 .danger {
-  color: #e74c3c;
+  color: var(--danger);
 }
 </style>

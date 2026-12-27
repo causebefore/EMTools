@@ -22,9 +22,9 @@ export function createMergePreviewModel(files, options = {}) {
 
   const positioned = mode === 'concat'
     ? positionConcatenated(items)
-    : positionAddressed(items)
-  const minAddr = Math.min(...positioned.map(file => file.start))
-  let maxAddr = Math.max(...positioned.map(file => file.end))
+    : positionAddressed(items, sourceFiles)
+  const minAddr = positioned.reduce((min, file) => Math.min(min, file.start), Infinity)
+  let maxAddr = positioned.reduce((max, file) => Math.max(max, file.end), -Infinity)
   if (maxAddr <= minAddr) maxAddr = minAddr + 1
   const totalRange = maxAddr - minAddr
   const scale = mode === 'address'
@@ -53,7 +53,7 @@ export function createMergePreviewModel(files, options = {}) {
   const conflicts = mode === 'address'
     ? buildConflicts(filesModel, scale)
     : []
-  const viewport = buildViewport(options, minAddr, maxAddr, scale, widthUnits)
+  const viewport = buildViewport(options, minAddr, maxAddr, scale, widthUnits, conflicts[0])
   const detail = buildDetailModel(positioned, conflicts, viewport, {
     mode,
     widthUnits: positiveNumber(options.detailWidthUnits, widthUnits),
@@ -67,7 +67,7 @@ export function createMergePreviewModel(files, options = {}) {
     maxAddr,
     maxInclusive: maxAddr - 1,
     totalRange,
-    totalData: items.reduce((sum, file) => sum + file.size, 0),
+    totalData: positioned.reduce((sum, file) => sum + file.size, 0),
     gapSize: gaps.reduce((sum, gap) => sum + gap.size, 0),
     files: filesModel,
     gaps,
@@ -109,12 +109,16 @@ function positionConcatenated(items) {
   })
 }
 
-function positionAddressed(items) {
-  return items.map(file => ({
-    ...file,
-    start: file.baseAddr,
-    end: file.baseAddr + file.size,
-  }))
+function positionAddressed(items, sources) {
+  return items.flatMap(file => {
+    const ranges = sources[file.idx].ranges ?? [[0, file.size]]
+    return ranges.map(([start, end]) => ({
+      ...file,
+      size: end - start,
+      start: file.baseAddr + start,
+      end: file.baseAddr + end,
+    }))
+  })
 }
 
 function buildGaps(files, minAddr, maxAddr, scale) {
@@ -199,9 +203,10 @@ function buildConflicts(files, scale) {
   return conflicts
 }
 
-function buildViewport(options, minAddr, maxAddr, overviewScale, widthUnits) {
-  let start = numeric(options.viewportStart, minAddr)
-  let end = numeric(options.viewportEnd, maxAddr)
+function buildViewport(options, minAddr, maxAddr, overviewScale, widthUnits, firstConflict) {
+  const focus = options.getViewport?.(firstConflict)
+  let start = numeric(focus?.start ?? options.viewportStart, minAddr)
+  let end = numeric(focus?.end ?? options.viewportEnd, maxAddr)
   start = Math.max(minAddr, Math.min(maxAddr, start))
   end = Math.max(minAddr, Math.min(maxAddr, end))
   if (end <= start) {

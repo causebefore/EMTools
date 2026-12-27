@@ -3,23 +3,64 @@
  * Intel HEX / Motorola S-Record 解析与生成
  */
 
+export function checkAddressRange(baseAddr, size, lineNo) {
+  if (!Number.isInteger(baseAddr) || baseAddr < 0 || baseAddr > 0xffffffff || baseAddr + size > 0x100000000) {
+    throw new RangeError('固件起止地址必须在 0 到 0xFFFFFFFF 之间' + (lineNo ? ` (line ${lineNo})` : ''))
+  }
+  return baseAddr
+}
+
+function assembleRecords(records, entry) {
+  if (!records.length) return { baseAddr: 0, data: new Uint8Array(0) }
+
+  records.sort((a, b) => a.address - b.address)
+  const baseAddr = records[0].address
+  let end = 0
+  for (const record of records) {
+    checkAddressRange(record.address, record.data.length, record.lineNo)
+    end = Math.max(end, record.address + record.data.length)
+  }
+  // 编辑器和 BIN 仍使用补零缓冲区，稀疏固件另存相对基址的有效区间 [start, end)。
+  const data = new Uint8Array(end - baseAddr)
+  const ranges = []
+  for (const record of records) {
+    const start = record.address - baseAddr
+    const stop = start + record.data.length
+    const last = ranges.at(-1)
+    if (!last || start > last[1]) {
+      ranges.push([start, stop])
+    } else {
+      for (let i = start; i < Math.min(last[1], stop); i++) {
+        if (data[i] !== record.data[i - start]) {
+          throw new Error(`Data conflict at 0x${(baseAddr + i).toString(16)} at line ${record.lineNo}`)
+        }
+      }
+      last[1] = Math.max(last[1], stop)
+    }
+    data.set(record.data, start)
+  }
+  return { baseAddr, data, ...entry, ...(ranges.length > 1 && { ranges }) }
+}
+
 /**
  * 解析 Intel HEX 格式
- * @returns {{ baseAddr: number, data: Uint8Array }}
+ * @returns {{ baseAddr: number, data: Uint8Array, ranges?: number[][], startAddr?: number, startSegment?: number[] }}
  */
 export function parseIntelHex(content) {
   if (typeof content !== 'string') {
     throw new TypeError('Intel HEX content must be a string')
   }
-  const dataMap = new Map()
+  const records = []
   let upperAddr = 0
-  let startAddr = 0
+  let entry
+  let eof = false
 
   let lineNo = 0
   for (const raw of content.split(/\r?\n/)) {
     lineNo++
     const line = raw.trim()
-    if (!line.startsWith(':')) continue
+    if (!line) continue
+    if (eof) throw new Error(`Unexpected Intel HEX record after EOF at line ${lineNo}`)
 
     if (!/^:[0-9A-Fa-f]+$/.test(line) || line.length < 11 || line.length % 2 !== 1) {
       throw new Error(`Invalid Intel HEX record at line ${lineNo}: malformed hex`)
@@ -43,14 +84,17 @@ export function parseIntelHex(content) {
     const recordType = bytes[3]
     const data = bytes.slice(4, 4 + byteCount)
 
+    if (recordType > 5 || (recordType !== 0 && address !== 0)) {
+      throw new Error(`Invalid Intel HEX type or address at line ${lineNo}`)
+    }
+    if (entry && (recordType === 3 || recordType === 5)) {
+      throw new Error(`Duplicate Intel HEX start address at line ${lineNo}`)
+    }
     if (recordType === 0x00) {
-      const fullAddr = upperAddr + address
-      for (let i = 0; i < byteCount; i++) {
-        dataMap.set(fullAddr + i, data[i])
-      }
+      if (data.length) records.push({ address: upperAddr + address, data, lineNo })
     } else if (recordType === 0x01) {
       if (byteCount !== 0) throw new Error(`Invalid Intel HEX EOF length at line ${lineNo}`)
-      break
+      eof = true
     } else if (recordType === 0x02) {
       if (byteCount !== 2) throw new Error(`Invalid Intel HEX segment address length at line ${lineNo}`)
       upperAddr = ((data[0] << 8) + data[1]) * 16
@@ -58,26 +102,18 @@ export function parseIntelHex(content) {
       if (byteCount !== 4) throw new Error(`Invalid Intel HEX start segment length at line ${lineNo}`)
       const cs = (data[0] << 8) + data[1]
       const ip = (data[2] << 8) + data[3]
-      startAddr = cs * 16 + ip
+      entry = { startAddr: cs * 16 + ip, startSegment: data }
     } else if (recordType === 0x04) {
       if (byteCount !== 2) throw new Error(`Invalid Intel HEX linear address length at line ${lineNo}`)
       upperAddr = ((data[0] << 8) + data[1]) * 0x10000
     } else if (recordType === 0x05) {
       if (byteCount !== 4) throw new Error(`Invalid Intel HEX start linear length at line ${lineNo}`)
-      startAddr = data.reduce((value, byte) => (value * 0x100) + byte, 0)
+      entry = { startAddr: data.reduce((value, byte) => value * 0x100 + byte, 0) }
     }
   }
 
-  if (!dataMap.size) return { baseAddr: 0, data: new Uint8Array(0) }
-
-  const addrs = [...dataMap.keys()]
-  const minAddr = Math.min(...addrs)
-  const maxAddr = Math.max(...addrs)
-  const result = new Uint8Array(maxAddr - minAddr + 1)
-  for (const [addr, byte] of dataMap) {
-    result[addr - minAddr] = byte
-  }
-  return { baseAddr: minAddr, data: result }
+  if (!eof) throw new Error(`Missing Intel HEX EOF after line ${lineNo}`)
+  return assembleRecords(records, entry)
 }
 
 /**
@@ -87,13 +123,15 @@ export function parseSrec(content) {
   if (typeof content !== 'string') {
     throw new TypeError('S-Record content must be a string')
   }
-  const dataMap = new Map()
+  const records = []
+  let entry
 
   let lineNo = 0
   for (const raw of content.split(/\r?\n/)) {
     lineNo++
     const line = raw.trim()
-    if (!line.startsWith('S')) continue
+    if (!line) continue
+    if (entry) throw new Error(`Unexpected S-Record after termination at line ${lineNo}`)
     if (!/^S[0-9][0-9A-Fa-f]+$/.test(line) || line.length < 4 || line.length % 2 !== 0) {
       throw new Error(`Invalid S-Record at line ${lineNo}: malformed hex`)
     }
@@ -112,32 +150,24 @@ export function parseSrec(content) {
       throw new Error(`Invalid S-Record checksum at line ${lineNo}`)
     }
 
-    let addrBytes
-    if (recordType === '1') addrBytes = 2
-    else if (recordType === '2') addrBytes = 3
-    else if (recordType === '3') addrBytes = 4
-    else continue
+    if ('056'.includes(recordType)) continue
+    const addrBytes = { 1: 2, 2: 3, 3: 4, 7: 4, 8: 3, 9: 2 }[recordType]
+    if (!addrBytes || byteCount < addrBytes + 1) throw new Error(`Invalid S-Record type or length at line ${lineNo}`)
 
     const payload = bytes.slice(1, -1)
     const addressBytes = payload.slice(0, addrBytes)
     const dataBytes = payload.slice(addrBytes)
     const address = addressBytes.reduce((value, byte) => (value * 0x100) + byte, 0)
 
-    for (let i = 0; i < dataBytes.length; i++) {
-      dataMap.set(address + i, dataBytes[i])
+    if ('789'.includes(recordType)) {
+      if (dataBytes.length) throw new Error(`Invalid S-Record termination at line ${lineNo}`)
+      entry = { startAddr: address }
+    } else if (dataBytes.length) {
+      records.push({ address, data: dataBytes, lineNo })
     }
   }
 
-  if (!dataMap.size) return { baseAddr: 0, data: new Uint8Array(0) }
-
-  const addrs = [...dataMap.keys()]
-  const minAddr = Math.min(...addrs)
-  const maxAddr = Math.max(...addrs)
-  const result = new Uint8Array(maxAddr - minAddr + 1)
-  for (const [addr, byte] of dataMap) {
-    result[addr - minAddr] = byte
-  }
-  return { baseAddr: minAddr, data: result }
+  return assembleRecords(records, entry)
 }
 
 /**
@@ -159,82 +189,77 @@ export function detectAndParse(content, filename) {
   return { baseAddr: 0, data: new Uint8Array(0) }
 }
 
+function addressBytes(addr, width) {
+  return Array.from({ length: width }, (_, i) => (addr >>> ((width - i - 1) * 8)) & 0xff)
+}
+
+function hexBytes(bytes) {
+  return bytes.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase()
+}
+
+function* firmwareChunks(data, baseAddr, ranges) {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
+  checkAddressRange(baseAddr, bytes.length)
+  for (const [start, end] of ranges ?? [[0, bytes.length]]) {
+    for (let i = start; i < end;) {
+      const addr = baseAddr + i
+      // Intel HEX 的扩展地址在下一条记录生效，不能让单条记录跨过 64 KiB。
+      const size = Math.min(16, end - i, 0x10000 - (addr & 0xffff))
+      yield [addr, bytes.subarray(i, i + size)]
+      i += size
+    }
+  }
+}
+
+function intelRecord(addr, type, data) {
+  const bytes = [data.length, ...addressBytes(addr, 2), type, ...data]
+  bytes.push(-bytes.reduce((sum, byte) => sum + byte, 0) & 0xff)
+  return ':' + hexBytes(bytes)
+}
+
 /**
  * 生成 Intel HEX 格式
  */
-export function generateIntelHex(data, baseAddr) {
-  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
+export function generateIntelHex(data, baseAddr = 0, { ranges, startAddr, startSegment } = {}) {
   const lines = []
-  let currentUpper = null
-
-  for (let i = 0; i < bytes.length; i += 16) {
-    const chunk = bytes.slice(i, Math.min(i + 16, bytes.length))
-    const absAddr = baseAddr + i
-    const upperAddr = Math.floor(absAddr / 0x10000) & 0xFFFF
-    const lowerAddr = absAddr % 0x10000
-
-    if (upperAddr !== currentUpper) {
-      let sum = 0x02 + 0x00 + 0x00 + 0x04 + ((upperAddr >> 8) & 0xFF) + (upperAddr & 0xFF)
-      sum = ((~sum + 1) & 0xFF)
-      lines.push(`:02000004${upperAddr.toString(16).toUpperCase().padStart(4, '0')}${sum.toString(16).toUpperCase().padStart(2, '0')}`)
-      currentUpper = upperAddr
+  let currentUpper
+  for (const [addr, chunk] of firmwareChunks(data, baseAddr, ranges)) {
+    const upper = addr >>> 16
+    if (upper !== currentUpper) {
+      lines.push(intelRecord(0, 4, addressBytes(upper, 2)))
+      currentUpper = upper
     }
-
-    let sum = chunk.length + ((lowerAddr >> 8) & 0xFF) + (lowerAddr & 0xFF) + 0x00
-    for (const b of chunk) sum += b
-    sum = ((~sum + 1) & 0xFF)
-
-    const dataHex = [...chunk].map(b => b.toString(16).toUpperCase().padStart(2, '0')).join('')
-    lines.push(`:${chunk.length.toString(16).toUpperCase().padStart(2, '0')}${lowerAddr.toString(16).toUpperCase().padStart(4, '0')}00${dataHex}${sum.toString(16).toUpperCase().padStart(2, '0')}`)
+    lines.push(intelRecord(addr, 0, chunk))
   }
-
+  if (startSegment) {
+    lines.push(intelRecord(0, 3, startSegment))
+  } else if (startAddr != null) {
+    lines.push(intelRecord(0, 5, addressBytes(checkAddressRange(startAddr, 1), 4)))
+  }
   lines.push(':00000001FF')
   return lines.join('\n')
+}
+
+function srecRecord(type, addr, width, data = []) {
+  const bytes = [width + data.length + 1, ...addressBytes(addr, width), ...data]
+  bytes.push(~bytes.reduce((sum, byte) => sum + byte, 0) & 0xff)
+  return type + hexBytes(bytes)
 }
 
 /**
  * 生成 Motorola S-Record (S19) 格式
  */
-export function generateSrec(data, baseAddr) {
+export function generateSrec(data, baseAddr = 0, { ranges, startAddr = 0 } = {}) {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
-  const lines = []
-
-  // S0 头记录
-  const header = new TextEncoder().encode('HDR')
-  const headerCount = 2 + header.length + 1
-  let sum = headerCount + 0 + 0 + [...header].reduce((a, b) => a + b, 0)
-  sum = (~sum) & 0xFF
-  lines.push(`S0${headerCount.toString(16).toUpperCase().padStart(2, '0')}0000${[...header].map(b => b.toString(16).toUpperCase().padStart(2, '0')).join('')}${sum.toString(16).toUpperCase().padStart(2, '0')}`)
-
-  const maxAddr = baseAddr + bytes.length
-  const addrBytes = maxAddr <= 0xFFFF ? 2 : maxAddr <= 0xFFFFFF ? 3 : 4
-  const recordType = addrBytes === 2 ? 'S1' : addrBytes === 3 ? 'S2' : 'S3'
-  const endType = addrBytes === 2 ? 'S9' : addrBytes === 3 ? 'S8' : 'S7'
-
-  for (let i = 0; i < bytes.length; i += 16) {
-    const chunk = bytes.slice(i, Math.min(i + 16, bytes.length))
-    const addr = baseAddr + i
-    const headerLen = addrBytes + 1
-    const totalLen = chunk.length + headerLen
-
-    const addrHex = addr.toString(16).toUpperCase().padStart(addrBytes * 2, '0')
-    let addrSum = 0
-    for (let j = 0; j < addrBytes; j++) {
-      addrSum += (addr >> ((addrBytes - 1 - j) * 8)) & 0xFF
-    }
-
-    const dataHex = [...chunk].map(b => b.toString(16).toUpperCase().padStart(2, '0')).join('')
-    sum = totalLen + addrSum + [...chunk].reduce((a, b) => a + b, 0)
-    sum = (~sum) & 0xFF
-
-    lines.push(`${recordType}${totalLen.toString(16).toUpperCase().padStart(2, '0')}${addrHex}${dataHex}${sum.toString(16).toUpperCase().padStart(2, '0')}`)
+  const lines = [srecRecord('S0', 0, 2, new TextEncoder().encode('HDR'))]
+  const maxAddr = Math.max(baseAddr + bytes.length - 1, checkAddressRange(startAddr, 1))
+  const width = maxAddr <= 0xffff ? 2 : maxAddr <= 0xffffff ? 3 : 4
+  const type = width === 2 ? 'S1' : width === 3 ? 'S2' : 'S3'
+  const endType = width === 2 ? 'S9' : width === 3 ? 'S8' : 'S7'
+  for (const [addr, chunk] of firmwareChunks(bytes, baseAddr, ranges)) {
+    lines.push(srecRecord(type, addr, width, chunk))
   }
-
-  // 结束记录
-  if (endType === 'S9') lines.push('S9030000FC')
-  else if (endType === 'S8') lines.push('S804000000FB')
-  else lines.push('S70500000000FA')
-
+  lines.push(srecRecord(endType, startAddr, width))
   return lines.join('\n')
 }
 

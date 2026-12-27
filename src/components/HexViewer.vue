@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { computed, ref, onActivated, watch, nextTick } from 'vue'
+import { replaceByte } from '../utils/hex_filetools.js'
 
 const props = defineProps({
   data: { type: Uint8Array, default: () => new Uint8Array(0) },
@@ -10,7 +11,7 @@ const props = defineProps({
   currentSearchIdx: { type: Number, default: -1 },
 })
 
-const emit = defineEmits(['byteSelected', 'dataChanged', 'gotoLine'])
+const emit = defineEmits(['byteSelected', 'byteEdited', 'update:data'])
 
 const canvas = ref(null)
 const editInput = ref(null)
@@ -38,11 +39,14 @@ const editingOffset = ref(-1)
 const editingByte = ref('')
 const modifiedSet = ref(new Set())
 
-// Internal data (mutable for editing)
 const internalData = ref(new Uint8Array(0))
 
 watch(() => props.data, (val) => {
-  internalData.value = new Uint8Array(val || new Uint8Array(0))
+  // 编辑回传的同一缓冲区保留修改标记，重新打开文件时重置视图。
+  if (val === internalData.value) return
+  internalData.value = val
+  scrollTop.value = 0
+  if (container.value) container.value.scrollTop = 0
   modifiedSet.value = new Set()
   rowCount.value = Math.ceil(internalData.value.length / props.bytesPerLine)
   totalHeight.value = HEADER_H + rowCount.value * CELL_H
@@ -51,9 +55,8 @@ watch(() => props.data, (val) => {
   draw()
 }, { immediate: true })
 
-watch(() => props.searchResults, draw)
-watch(() => props.currentSearchIdx, (idx) => {
-  const off = props.searchResults[idx]
+watch([() => props.searchResults, () => props.currentSearchIdx], ([results, idx]) => {
+  const off = results[idx]
   if (Number.isInteger(off)) scrollToOffset(off)
   draw()
 })
@@ -64,16 +67,10 @@ function toAscii(b) {
   return (b >= 32 && b < 127) ? String.fromCharCode(b) : '.'
 }
 
-function isDark() {
-  if (typeof window === 'undefined') return false
-  return window.matchMedia('(prefers-color-scheme: dark)').matches
-}
-
 function draw() {
   const c = canvas.value
   if (!c) return
   const ctx = c.getContext('2d')
-  const dk = isDark()
   const W = props.bytesPerLine * CELL_W + ADDR_W + GAP_W + props.bytesPerLine * ASCII_W + PAD * 2
   const H = container.value?.clientHeight || 500
   const dpr = window.devicePixelRatio || 1
@@ -87,15 +84,17 @@ function draw() {
 
   ctx.clearRect(0, 0, W, H)
 
-  const textColor = dk ? '#ddd' : '#333'
-  const dimColor = dk ? '#777' : '#999'
-  const headerBg = dk ? '#2a2a2a' : '#eaeaea'
-  const rowEven = dk ? '#252525' : '#f8f8f8'
-  const rowOdd = dk ? '#2a2a2a' : '#f0f0f0'
-  const selBg = dk ? 'rgba(77,182,172,0.3)' : 'rgba(0,150,136,0.15)'
-  const searchBg = dk ? 'rgba(255,193,7,0.35)' : 'rgba(255,152,0,0.25)'
-  const modColor = dk ? '#e57373' : '#d32f2f'
-  const borderColor = dk ? '#444' : '#ddd'
+  const style = getComputedStyle(c)
+  const textColor = style.getPropertyValue('--text-primary')
+  const dimColor = style.getPropertyValue('--text-secondary')
+  const headerBg = style.getPropertyValue('--bg-secondary')
+  const rowEven = style.getPropertyValue('--bg-primary')
+  const rowOdd = style.getPropertyValue('--bg-secondary')
+  const selBg = style.getPropertyValue('--selection')
+  const searchBg = style.getPropertyValue('--search-highlight')
+  const activeBg = style.getPropertyValue('--search-current')
+  const modColor = style.getPropertyValue('--danger')
+  const borderColor = style.getPropertyValue('--border')
 
   // Header
   ctx.fillStyle = headerBg
@@ -124,8 +123,7 @@ function draw() {
   ctx.fillText('ASCII', asciiX, HEADER_H / 2)
 
   // Row range
-  const bodyScrollTop = Math.max(0, scrollTop.value - HEADER_H)
-  const startRow = Math.max(0, Math.floor(bodyScrollTop / CELL_H))
+  const startRow = Math.floor(scrollTop.value / CELL_H)
   const endRow = Math.min(rowCount.value, startRow + Math.ceil(H / CELL_H) + 1)
   visibleStart.value = startRow
   visibleEnd.value = endRow
@@ -165,7 +163,7 @@ function draw() {
       const selCol = selectedOffset.value === offset
 
       if (isActive) {
-        ctx.fillStyle = 'rgba(255,235,59,0.5)'
+        ctx.fillStyle = activeBg
         ctx.fillRect(x - CELL_W / 2 + 1, y + 1, CELL_W - 2, CELL_H - 2)
       } else if (isSearchHit) {
         ctx.fillStyle = searchBg
@@ -215,9 +213,9 @@ function getOffsetFromEvent(e) {
   const rect = canvas.value.getBoundingClientRect()
   const x = e.clientX - rect.left
   const y = e.clientY - rect.top
+  if (y < HEADER_H) return -1
   const col = Math.floor((x - PAD - ADDR_W - GAP_W) / CELL_W)
-  const bodyScrollTop = Math.max(0, scrollTop.value - HEADER_H)
-  const row = Math.floor((y - HEADER_H + bodyScrollTop) / CELL_H)
+  const row = Math.floor((y - HEADER_H + scrollTop.value) / CELL_H)
   if (col < 0 || col >= props.bytesPerLine || row < 0 || row >= rowCount.value) return -1
   return row * props.bytesPerLine + col
 }
@@ -246,12 +244,12 @@ function handleDblClick(e) {
 
 function commitEdit() {
   if (editingOffset.value < 0) return
-  const val = parseInt(editingByte.value, 16)
-  if (!isNaN(val) && val >= 0 && val <= 255) {
-    const old = internalData.value[editingOffset.value]
-    internalData.value[editingOffset.value] = val
-    modifiedSet.value = new Set([...modifiedSet.value, editingOffset.value])
-    emit('dataChanged', editingOffset.value, old, val)
+  if (/^[0-9a-f]{1,2}$/i.test(editingByte.value)) {
+    const val = parseInt(editingByte.value, 16)
+    internalData.value = replaceByte(internalData.value, editingOffset.value, val)
+    modifiedSet.value.add(editingOffset.value)
+    emit('update:data', internalData.value)
+    emit('byteEdited', editingOffset.value)
     emit('byteSelected', editingOffset.value, internalData.value.slice(editingOffset.value))
   }
   editingOffset.value = -1
@@ -313,24 +311,11 @@ function gotoOffset(addr) {
 
 defineExpose({ gotoOffset })
 
-onMounted(() => {
-  draw()
-  if (container.value) {
-    container.value.addEventListener('scroll', handleScroll)
-  }
-  window.addEventListener('keydown', handleKeydown)
-})
-
-onUnmounted(() => {
-  if (container.value) {
-    container.value.removeEventListener('scroll', handleScroll)
-  }
-  window.removeEventListener('keydown', handleKeydown)
-})
+onActivated(draw)
 </script>
 
 <template>
-  <div ref="container" class="hex-container">
+  <div ref="container" class="hex-container" tabindex="0" @scroll="handleScroll" @keydown="handleKeydown">
     <canvas ref="canvas" @click="handleClick" @dblclick="handleDblClick"></canvas>
     <div class="hex-spacer" :style="{ width: '1px', height: spacerHeight + 'px' }"></div>
     <input
@@ -340,7 +325,7 @@ onUnmounted(() => {
       class="hex-edit-input"
       :style="{
         left: (PAD + ADDR_W + GAP_W + (editingOffset % bytesPerLine) * CELL_W + 2) + 'px',
-        top: (HEADER_H + Math.floor(editingOffset / bytesPerLine) * CELL_H - scrollTop + 2) + 'px',
+        top: (HEADER_H + Math.floor(editingOffset / bytesPerLine) * CELL_H + 2) + 'px',
         width: (CELL_W - 4) + 'px',
         height: (CELL_H - 4) + 'px'
       }"
@@ -369,9 +354,9 @@ onUnmounted(() => {
   pointer-events: none;
 }
 .hex-edit-input {
-  position: sticky;
+  position: absolute;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border: none;
   border-radius: 2px;
   padding: 0;
