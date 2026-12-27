@@ -1,20 +1,27 @@
 <script setup>
-import { ref, inject } from 'vue'
+import { ref, shallowRef, watch, inject } from 'vue'
+import { useEntryFile } from '../../useEntryFile.js'
+import { convertText, convertBatchFile, isBatchInput, saveConvertedText } from '../../utils/encoding.js'
 
 const inputText = ref('')
 const inputEncoding = ref('gbk')
 const textOutputEncoding = ref('utf8')
 const decodeResult = ref('')
+const outputHex = ref('')
+const textError = ref('')
 
 // 单文件转换
 const filePath = ref('')
-const fileEncoding = ref('')
-const filePreview = ref('')
-const detectedEncoding = ref('')
+const fileBytes = shallowRef(null)
+const fileStatus = ref('')
+const filePreview = ref(null)
+const detected = ref(null)
+const fileInputEncoding = ref('')
 const fileOutputEncoding = ref('utf8')
 
 // 批量目录转换
 const dirPath = ref('')
+const batchInputEncoding = ref('')
 const batchResults = ref([])
 const batchRunning = ref(false)
 const batchProgress = ref('')
@@ -29,51 +36,66 @@ const encodings = [
   { id: 'latin1', name: 'ISO-8859-1 (Latin1)' },
   { id: 'ascii', name: 'ASCII' },
 ]
+const batchEncodings = encodings.filter(e => !['ascii', 'utf8'].includes(e.id))
+
+function clearTextResult() {
+  decodeResult.value = ''
+  outputHex.value = ''
+  textError.value = ''
+}
+watch([inputText, inputEncoding, textOutputEncoding], clearTextResult)
 
 async function decodeText() {
-  if (!inputText.value) { decodeResult.value = ''; return }
+  clearTextResult()
+  if (!inputText.value) return
   try {
-    const buf = await window.services.encodeText(inputText.value, inputEncoding.value)
-    decodeResult.value = await window.services.decodeText(buf, textOutputEncoding.value)
+    const result = await convertText(window.services, inputText.value, inputEncoding.value, textOutputEncoding.value)
+    decodeResult.value = result.text
+    outputHex.value = result.hex
   } catch (e) {
-    decodeResult.value = '错误: ' + e.message
+    textError.value = e.message
   }
 }
 
-async function selectFile() {
+async function previewFile() {
+  filePreview.value = null
+  fileStatus.value = ''
+  const encoding = fileInputEncoding.value || detected.value?.encoding
+  if (!encoding) {
+    fileStatus.value = '未识别编码，请手动选择源编码'
+    return
+  }
   try {
-    const result = await window.services.showOpenDialog({ properties: ['openFile'] })
-    if (result && result[0]) {
-      filePath.value = result[0]
-      const buf = await window.services.readFileBuffer(result[0])
-      const detected = await window.services.detectEncoding(buf)
-      detectedEncoding.value = detected ? `${detected.encoding} (${(detected.confidence * 100).toFixed(0)}%)` : '未知'
-      try {
-        filePreview.value = await window.services.decodeText(buf, detected?.encoding || 'utf8')
-      } catch {
-        filePreview.value = '[无法解码]'
-      }
-    }
+    filePreview.value = await window.services.decodeText(fileBytes.value, encoding)
   } catch (e) {
-    detectedEncoding.value = '错误: ' + e.message
+    fileStatus.value = '无法解码，请选择源编码。' + e.message
   }
 }
+
+async function selectFile(path) {
+  try {
+    path ??= (await window.services.showOpenDialog({ properties: ['openFile'] }))?.[0]
+    if (!path) return
+    const bytes = await window.services.readFileBuffer(path)
+    detected.value = await window.services.detectEncoding(bytes)
+    filePath.value = path
+    fileBytes.value = bytes
+    fileInputEncoding.value = ''
+    await previewFile()
+  } catch (e) {
+    fileStatus.value = '打开失败，' + e.message
+  }
+}
+
+useEntryFile('encoding-converter', selectFile)
 
 async function convertSingleFile() {
-  if (!filePath.value) return
+  if (filePreview.value === null) return
   try {
-    const toEnc = fileOutputEncoding.value
-    const buf = await window.services.readFileBuffer(filePath.value)
-    const text = await window.services.decodeText(buf, detectedEncoding.value?.split(' ')[0] || 'utf8')
-    const newBuf = await window.services.encodeText(text, toEnc)
-    const suffix = toEnc.toLowerCase().replace(/[^a-z0-9]+/g, '')
-    const newPath = filePath.value.match(/\.\w+$/)
-      ? filePath.value.replace(/(\.\w+)$/, `_${suffix}$1`)
-      : `${filePath.value}_${suffix}`
-    await window.services.writeFile(newPath, newBuf)
-    fileEncoding.value = `已保存: ${newPath}`
+    const saved = await saveConvertedText(window.services, filePath.value, filePreview.value, fileOutputEncoding.value)
+    fileStatus.value = saved ? `已保存: ${saved}` : '目标文件已存在，未覆盖'
   } catch (e) {
-    fileEncoding.value = '错误: ' + e.message
+    fileStatus.value = '错误: ' + e.message
   }
 }
 
@@ -95,27 +117,23 @@ async function batchConvert() {
   batchProgress.value = '扫描文件中...'
   try {
     const files = await window.services.readDir(dirPath.value, true)
-    const textFiles = files.filter(f => /\.(c|h|cpp|hpp|s|txt|md|json|xml|html|css|js|py|java)$/i.test(f))
+    const textFiles = files.filter(isBatchInput)
     batchProgress.value = `找到 ${textFiles.length} 个文件，开始转换...`
     let converted = 0
+    let failed = 0
     for (let i = 0; i < textFiles.length; i++) {
+      const file = textFiles[i]
       try {
-        const buf = await window.services.readFileBuffer(textFiles[i])
-        const detected = await window.services.detectEncoding(buf)
-        const enc = detected?.encoding || 'utf8'
-        if (enc.toLowerCase() === 'utf-8' || enc.toLowerCase() === 'utf8') continue
-        const text = await window.services.decodeText(buf, enc)
-        const newBuf = await window.services.encodeText(text, 'utf8')
-        const newPath = textFiles[i].replace(/(\.\w+)$/, '_utf8$1')
-        await window.services.writeFile(newPath, newBuf)
-        batchResults.value.push({ file: textFiles[i], enc, status: 'OK' })
-        converted++
-      } catch {
-        batchResults.value.push({ file: textFiles[i], enc: '?', status: '失败' })
+        const result = await convertBatchFile(window.services, file, batchInputEncoding.value)
+        if (result) batchResults.value.push({ file, ...result })
+        if (result?.saved) converted++
+      } catch (e) {
+        failed++
+        batchResults.value.push({ file, enc: '?', status: '失败，' + e.message })
       }
       batchProgress.value = `处理中: ${i + 1}/${textFiles.length}`
     }
-    batchProgress.value = `完成: ${converted} 个文件已转换`
+    batchProgress.value = `完成: 已转换 ${converted} 个，跳过 ${textFiles.length - converted - failed} 个，失败 ${failed} 个`
   } catch (e) {
     batchProgress.value = '错误: ' + e.message
   }
@@ -150,6 +168,12 @@ const copyText = inject('copyText', () => {})
         <textarea :value="decodeResult" readonly class="mono" rows="3" style="flex:1;background:var(--bg-secondary)"></textarea>
         <button class="copy-btn" @click="copyText(decodeResult)" v-if="decodeResult">复制</button>
       </div>
+      <div v-if="textError" role="alert" style="color:var(--danger)">{{ textError }}</div>
+      <div v-if="outputHex" class="form-row">
+        <label>目标字节</label>
+        <input class="mono" readonly :value="outputHex" style="flex:1" />
+        <button class="copy-btn" @click="copyText(outputHex)">复制</button>
+      </div>
     </div>
 
     <!-- 单文件检测 -->
@@ -158,19 +182,23 @@ const copyText = inject('copyText', () => {})
       <div class="form-row">
         <label>文件:</label>
         <input :value="filePath" readonly placeholder="选择文件..." style="flex:1;background:var(--bg-secondary)" />
-        <button class="btn btn-secondary" @click="selectFile">选择文件</button>
+        <button class="btn btn-secondary" @click="selectFile()">选择文件</button>
       </div>
       <div class="form-row">
-        <label>检测:</label>
-        <input :value="detectedEncoding" readonly class="mono" style="flex:1;background:var(--bg-secondary)" />
+        <label>源编码</label>
+        <select v-model="fileInputEncoding" :disabled="!fileBytes" @change="previewFile">
+          <option value="">自动检测</option>
+          <option v-for="e in encodings" :key="e.id" :value="e.id">{{ e.name }}</option>
+        </select>
+        <span v-if="detected?.encoding">{{ detected.encoding }} ({{ (detected.confidence * 100).toFixed(0) }}%)</span>
       </div>
       <div class="form-row">
         <select v-model="fileOutputEncoding" style="width:140px">
           <option value="utf8">转为 UTF-8</option>
           <option value="utf16le">转为 UTF-16 LE</option>
         </select>
-        <button class="btn btn-primary btn-sm" @click="convertSingleFile">转换并保存</button>
-        <span v-if="fileEncoding" style="color:var(--accent)">{{ fileEncoding }}</span>
+        <button class="btn btn-primary btn-sm" @click="convertSingleFile" :disabled="filePreview === null">转换并保存</button>
+        <span v-if="fileStatus" role="status" style="overflow-wrap:anywhere">{{ fileStatus }}</span>
       </div>
       <textarea :value="filePreview" readonly class="mono" rows="6" style="width:100%;margin-top:8px;font-size:12px;background:var(--bg-secondary)"></textarea>
     </div>
@@ -178,10 +206,16 @@ const copyText = inject('copyText', () => {})
     <!-- 批量目录转换 -->
     <div class="card">
       <h4 style="margin:0 0 10px">批量目录转 UTF-8</h4>
+      <p class="tab-desc">在原目录生成带 _utf8 后缀的文件，保留原文件和已有目标。自动模式跳过 UTF-8、ASCII 与不确定的编码。指定 UTF-16 时请确认目录内文件编码一致。</p>
       <div class="form-row">
         <label>目录:</label>
         <input :value="dirPath" readonly placeholder="选择目录..." style="flex:1;background:var(--bg-secondary)" />
-        <button class="btn btn-secondary" @click="selectDir">选择目录</button>
+        <button class="btn btn-secondary" @click="selectDir" :disabled="batchRunning">选择目录</button>
+        <label for="batch-source">源编码</label>
+        <select id="batch-source" v-model="batchInputEncoding" :disabled="batchRunning">
+          <option value="">自动检测</option>
+          <option v-for="e in batchEncodings" :key="e.id" :value="e.id">{{ e.name }}</option>
+        </select>
         <button class="btn btn-primary" @click="batchConvert" :disabled="batchRunning">{{ batchRunning ? '转换中...' : '批量转换' }}</button>
       </div>
       <div v-if="batchProgress" style="color:var(--text-secondary);margin-bottom:8px">{{ batchProgress }}</div>

@@ -58,15 +58,17 @@ window.services = {
     return new Uint8Array(buf)
   },
 
-  writeFile(filePath, data) {
+  writeFile(filePath, data, { overwrite = true } = {}) {
     const dir = path.dirname(filePath)
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true })
     }
-    if (typeof data === 'string') {
-      fs.writeFileSync(filePath, data, { encoding: 'utf-8' })
-    } else {
-      fs.writeFileSync(filePath, Buffer.from(data))
+    const contents = typeof data === 'string' ? data : Buffer.from(data)
+    try {
+      fs.writeFileSync(filePath, contents, { flag: overwrite ? 'w' : 'wx' })
+    } catch (err) {
+      if (!overwrite && err.code === 'EEXIST') return null
+      throw err
     }
     return filePath
   },
