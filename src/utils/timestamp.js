@@ -5,7 +5,7 @@
 export function timestampToDate(ts, format, unit = 'auto') {
   let ms
   if (unit === 'sec') {
-    ms = Number(ts) * 1000
+    ms = Math.round(Number(ts) * 1000)
   } else if (unit === 'ms') {
     ms = Number(ts)
   } else {
@@ -29,10 +29,10 @@ export function timestampToDate(ts, format, unit = 'auto') {
   const ms3 = String(d.getMilliseconds()).padStart(3, '0')
 
   switch (format) {
-    case 'iso': return `${Y}-${M}-${D}T${h}:${m}:${s}.${ms3}Z`
+    case 'iso': return d.toISOString()
     case 'date': return `${Y}-${M}-${D}`
     case 'time': return `${h}:${m}:${s}`
-    default: return `${Y}-${M}-${D} ${h}:${m}:${s}`
+    default: return `${Y}-${M}-${D} ${h}:${m}:${s}${unit === 'ms' || d.getMilliseconds() ? '.' + ms3 : ''}`
   }
 }
 

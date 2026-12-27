@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch, inject } from 'vue'
-import { swap16, swap32, swap64, reverseBytes } from '../../../utils/endian.js'
+import { swap16, swap32, swap64, reverseBytes, normalizeHex } from '../../../utils/endian.js'
 
 const copyText = inject('copyText', () => {})
 
@@ -8,7 +8,7 @@ const endianHex = ref('12345678')
 const endianResult = ref({})
 function calcEndian() {
   try {
-    const v = BigInt('0x' + endianHex.value.replace(/\s/g, ''))
+    const v = BigInt('0x' + normalizeHex(endianHex.value))
     endianResult.value = {
       swap16: '0x' + swap16(v).toString(16).toUpperCase().padStart(4, '0'),
       swap32: '0x' + swap32(v).toString(16).toUpperCase().padStart(8, '0'),
@@ -22,8 +22,8 @@ watch(endianHex, calcEndian, { immediate: true })
 
 <template>
   <div class="card">
-    <p class="tab-desc">大端/小端字节序转换（16/32/64位），支持字节反转。</p>
-    <div v-if="endianResult.error" style="color:#e74c3c;margin:8px 0;font-size:13px">{{ endianResult.error }}</div>
+    <p class="tab-desc">大端/小端字节序转换（16/32/64位），支持 0x 前缀，奇数位十六进制数在左侧补零。</p>
+    <div v-if="endianResult.error" style="color:var(--danger);margin:8px 0;font-size:13px">{{ endianResult.error }}</div>
     <div class="form-row">
       <label>Hex值:</label>
       <input v-model="endianHex" class="mono" placeholder="12345678" style="flex:1;max-width:300px" />

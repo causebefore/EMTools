@@ -20,14 +20,14 @@ watch(ipv6Input, calcIpv6, { immediate: true })
 
 <template>
   <div>
-    <p class="tab-desc" style="margin-bottom:12px">IPv4/IPv6 地址与整数、十六进制、二进制互转。</p>
+    <p class="tab-desc" style="margin-bottom:12px">将 IPv4 或 IPv6 地址转换为整数、十六进制和二进制。</p>
     <div class="card" style="margin-bottom:12px">
       <h4 style="margin:0 0 10px;color:var(--text-primary);font-size:14px;font-weight:600">IPv4</h4>
       <div class="form-row">
         <label>地址:</label>
         <input v-model="ipv4Input" placeholder="192.168.1.1" style="width:220px" />
       </div>
-      <template v-if="ipv4Result">
+      <template v-if="ipv4Result?.version === 4">
         <div class="form-row">
           <label>整数:</label>
           <input :value="ipv4Result.int" readonly class="mono" style="width:180px;background:var(--bg-secondary)" />
@@ -44,7 +44,7 @@ watch(ipv6Input, calcIpv6, { immediate: true })
           <button class="copy-btn" @click="copyText(ipv4Result.bin)">复制</button>
         </div>
       </template>
-      <div v-else style="color:#e74c3c;margin-top:8px">无效 IPv4 地址</div>
+      <div v-else style="color:var(--danger);margin-top:8px">无效 IPv4 地址</div>
     </div>
 
     <div class="card">
@@ -53,7 +53,7 @@ watch(ipv6Input, calcIpv6, { immediate: true })
         <label>地址:</label>
         <input v-model="ipv6Input" placeholder="2001:db8::1" style="width:320px" />
       </div>
-      <template v-if="ipv6Result">
+      <template v-if="ipv6Result?.version === 6">
         <div class="form-row">
           <label>整数:</label>
           <input :value="ipv6Result.int" readonly class="mono" style="width:360px;background:var(--bg-secondary)" />
@@ -70,7 +70,7 @@ watch(ipv6Input, calcIpv6, { immediate: true })
           <button class="copy-btn" @click="copyText(ipv6Result.bin)">复制</button>
         </div>
       </template>
-      <div v-else style="color:#e74c3c;margin-top:8px">无效 IPv6 地址</div>
+      <div v-else style="color:var(--danger);margin-top:8px">无效 IPv6 地址</div>
     </div>
   </div>
 </template>

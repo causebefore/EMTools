@@ -2,9 +2,12 @@
  * 进制转换工具
  */
 export function convertRadix(value, fromRadix, toRadix) {
-  if (!value || fromRadix < 2 || fromRadix > 36 || toRadix < 2 || toRadix > 36) return ''
+  if (value == null || fromRadix < 2 || fromRadix > 36 || toRadix < 2 || toRadix > 36) return ''
   try {
-    const cleaned = String(value).replace(/^(0x|0b|0o)/i, '').replace(/\s/g, '')
+    const prefix = { 2: '0b', 8: '0o', 16: '0x' }[fromRadix]
+    let cleaned = String(value).replace(/\s/g, '').toLowerCase()
+    if (prefix && cleaned.startsWith(prefix)) cleaned = cleaned.slice(2)
+    if (!cleaned) return ''
     let num = 0n
     const bigFrom = BigInt(fromRadix)
     for (const ch of cleaned) {

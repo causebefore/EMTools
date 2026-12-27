@@ -12,22 +12,20 @@ import AsciiTab from './tabs/AsciiTab.vue'
 import CharEncTab from './tabs/CharEncTab.vue'
 import IpTab from './tabs/IpTab.vue'
 
-const activeTab = ref('radix')
+const activeTab = ref(0)
 const tabs = [
-  { id: 'radix', name: '进制转换' },
-  { id: 'float', name: '浮点数' },
-  { id: 'bit', name: '位操作' },
-  { id: 'endian', name: '字节序' },
-  { id: 'qformat', name: 'Q格式' },
-  { id: 'bcd', name: 'BCD码' },
-  { id: 'timestamp', name: '时间戳' },
-  { id: 'bytearray', name: '字节数组' },
-  { id: 'ascii', name: 'ASCII码表' },
-  { id: 'charenc', name: '字符编码' },
-  { id: 'ip', name: 'IP地址' },
+  { name: '进制转换', component: RadixTab },
+  { name: '浮点数', component: FloatTab },
+  { name: '位操作', component: BitTab },
+  { name: '字节序', component: EndianTab },
+  { name: 'Q格式', component: QformatTab },
+  { name: 'BCD码', component: BcdTab },
+  { name: '时间戳', component: TimestampTab },
+  { name: '字节数组', component: ByteArrayTab },
+  { name: 'ASCII码表', component: AsciiTab },
+  { name: '字符编码', component: CharEncTab },
+  { name: 'IP地址', component: IpTab },
 ]
-
-
 </script>
 
 <template>
@@ -35,42 +33,13 @@ const tabs = [
     <h2 class="tool-title">数据转换</h2>
 
     <div class="tabs" style="flex-wrap:wrap">
-      <button v-for="t in tabs" :key="t.id"
-        :class="{ active: activeTab === t.id }"
-        class="tab-btn" @click="activeTab = t.id">{{ t.name }}</button>
+      <button v-for="(tab, index) in tabs" :key="tab.name"
+        :class="{ active: activeTab === index }"
+        class="tab-btn" @click="activeTab = index">{{ tab.name }}</button>
     </div>
 
-    <!-- 进制转换 -->
-    <RadixTab v-if="activeTab === 'radix'" />
-
-    <!-- 浮点数 -->
-    <FloatTab v-if="activeTab === 'float'" />
-
-    <!-- 位操作 -->
-    <BitTab v-if="activeTab === 'bit'" />
-
-    <!-- 字节序 -->
-    <EndianTab v-if="activeTab === 'endian'" />
-
-    <!-- Q格式 -->
-    <QformatTab v-if="activeTab === 'qformat'" />
-
-    <!-- BCD码 -->
-    <BcdTab v-if="activeTab === 'bcd'" />
-
-    <!-- 时间戳 -->
-    <TimestampTab v-if="activeTab === 'timestamp'" />
-
-    <!-- 字节数组 -->
-    <ByteArrayTab v-if="activeTab === 'bytearray'" />
-
-    <!-- ASCII码表 -->
-    <AsciiTab v-if="activeTab === 'ascii'" />
-
-    <!-- 字符编码 -->
-    <CharEncTab v-if="activeTab === 'charenc'" />
-
-    <!-- IP地址 -->
-    <IpTab v-if="activeTab === 'ip'" />
+    <KeepAlive>
+      <component :is="tabs[activeTab].component" />
+    </KeepAlive>
   </div>
 </template>

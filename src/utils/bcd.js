@@ -4,24 +4,14 @@
  */
 
 export function hexToBcd(hexStr) {
-  hexStr = hexStr.replace(/^0x/i, '').replace(/\s/g, '')
-  let result = ''
-  for (let i = 0; i < hexStr.length; i++) {
-    const digit = parseInt(hexStr[i], 16)
-    if (digit > 9) return null
-    result += digit
-  }
-  return result.replace(/^0+/, '') || '0'
+  const digits = hexStr.trim().replace(/^0x/i, '').replace(/\s/g, '')
+  if (!/^\d+$/.test(digits)) return null
+  return digits.replace(/^0+/, '') || '0'
 }
 
 export function bcdToHex(decStr) {
-  let dec = decStr.replace(/\s/g, '')
-  if (!/^\d+$/.test(dec)) return null
-  let hex = ''
-  for (let i = 0; i < dec.length; i++) {
-    hex += parseInt(dec[i]).toString(16)
-  }
-  return hex.toUpperCase()
+  const digits = decStr.replace(/\s/g, '')
+  return /^\d+$/.test(digits) ? digits : null
 }
 
 export function hexToBcdBytes(hexStr) {

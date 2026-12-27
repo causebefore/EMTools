@@ -19,13 +19,18 @@ function calcDateToTs() {
   tsDateResult.value = r ? `秒: ${r.seconds} / 毫秒: ${r.milliseconds}` : '无效日期'
 }
 function switchTsUnit(u) {
+  if (u === tsUnit.value) return
+  const input = tsInput.value.trim()
+  if (input && Number.isFinite(Number(input))) {
+    tsInput.value = String(u === 'sec' ? Number(input) / 1000 : Math.round(Number(input) * 1000))
+  }
   tsUnit.value = u
-  tsInput.value = u === 'sec' ? String(Math.floor(Date.now() / 1000)) : String(Date.now())
 }
 function setTsNow() {
   tsInput.value = tsUnit.value === 'sec' ? String(Math.floor(Date.now() / 1000)) : String(Date.now())
 }
 watch([tsInput, tsUnit], calcTimestamp, { immediate: true })
+watch(tsDateInput, () => { tsDateResult.value = '' })
 </script>
 
 <template>

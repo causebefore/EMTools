@@ -1,5 +1,6 @@
 <script setup>
 import { ref, onMounted, watch } from 'vue'
+import { bitTest } from '../utils/bitops.js'
 
 const props = defineProps({
   width: { type: Number, default: 32 },
@@ -11,7 +12,7 @@ const props = defineProps({
 const emit = defineEmits(['update:registerValue', 'bitClick'])
 
 const canvas = ref(null)
-const tooltip = ref({ show: false, x: 0, y: 0, text: '', value: '' })
+const tooltip = ref({ x: 0, y: 0 })
 const hoveredBit = ref(-1)
 
 const bitWidth = 22
@@ -19,6 +20,7 @@ const bitHeight = 46
 const rowGap = 30
 const padding = 12
 const infoWidth = 170
+const legendRowHeight = 22
 
 // 10 种高饱和度颜色，用于区分不同位域
 const FIELD_PALETTE = [
@@ -82,7 +84,7 @@ function draw() {
   const perRow = bitsPerRow()
   const rows = rowCount()
   const cw = padding * 2 + perRow * bitWidth + (props.fields.length ? infoWidth : 0)
-  const ch = padding * 2 + rows * bitHeight + (rows - 1) * rowGap + 30
+  const ch = padding * 2 + Math.max(rows * bitHeight + (rows - 1) * rowGap + 30, props.fields.length * legendRowHeight)
   c.width = cw
   c.height = ch
 
@@ -241,7 +243,7 @@ function draw() {
     ctx.textBaseline = 'middle'
     for (let idx = 0; idx < props.fields.length; idx++) {
       const f2 = props.fields[idx]
-      const y2 = padding + idx * 22 + 10
+      const y2 = padding + (idx + 0.5) * legendRowHeight
       const c2 = FIELD_PALETTE[idx % FIELD_PALETTE.length]
 
       ctx.fillStyle = c2
@@ -261,9 +263,10 @@ function draw() {
 }
 
 function bitFromEvent(e) {
-  const rect = canvas.value.getBoundingClientRect()
-  const x = e.clientX - rect.left - padding
-  const y = e.clientY - rect.top - padding
+  const c = canvas.value
+  const rect = c.getBoundingClientRect()
+  const x = (e.clientX - rect.left) * c.width / rect.width - padding
+  const y = (e.clientY - rect.top) * c.height / rect.height - padding
   const perRow = bitsPerRow()
   const rowStride = bitHeight + rowGap
   const row = Math.floor(y / rowStride)
@@ -283,25 +286,19 @@ function handleClick(e) {
 
 function handleMove(e) {
   const bi = bitFromEvent(e)
-  if (bi >= 0 && bi !== hoveredBit.value) {
+  if (bi < 0) return handleLeave()
+  if (bi !== hoveredBit.value) {
     hoveredBit.value = bi
-    const info = fieldInfo(bi)
-    const regVal = BigInt(props.registerValue)
-    const bv = (regVal >> BigInt(bi)) & 1n
     const rect = canvas.value.getBoundingClientRect()
     tooltip.value = {
-      show: true,
       x: e.clientX - rect.left + 14,
       y: e.clientY - rect.top - 30,
-      text: info ? `${info.field.name}` : `Bit ${bi}`,
-      value: `= ${bv}`,
     }
   }
 }
 
 function handleLeave() {
   hoveredBit.value = -1
-  tooltip.value.show = false
 }
 </script>
 
@@ -313,9 +310,9 @@ function handleLeave() {
       @mouseleave="handleLeave"
       :style="{ cursor: editable ? 'pointer' : 'default', maxWidth: '100%', height: 'auto' }"
     ></canvas>
-    <div v-if="tooltip.show" class="bit-tooltip"
+    <div v-if="hoveredBit >= 0" class="bit-tooltip"
       :style="{ left: tooltip.x + 'px', top: tooltip.y + 'px' }">
-      <b>{{ tooltip.text }}</b> {{ tooltip.value }}
+      <b>{{ fieldInfo(hoveredBit)?.field.name ?? ('Bit ' + hoveredBit) }}</b> = {{ bitTest(registerValue, hoveredBit) ? 1 : 0 }}
     </div>
   </div>
 </template>

@@ -26,8 +26,14 @@ export function swap64(value) {
     ((v >> 56n) & 0xFFn)
 }
 
+export function normalizeHex(input) {
+  const hex = input.trim().replace(/^0x/i, '').replace(/\s/g, '')
+  if (!/^[0-9a-f]+$/i.test(hex)) throw new Error('无效十六进制数')
+  return hex.length % 2 ? '0' + hex : hex
+}
+
 export function hexToBytes(hexStr) {
-  hexStr = hexStr.replace(/^0x/i, '').replace(/\s/g, '')
+  hexStr = normalizeHex(hexStr)
   const bytes = []
   for (let i = 0; i < hexStr.length; i += 2) {
     bytes.push(parseInt(hexStr.substring(i, i + 2), 16))

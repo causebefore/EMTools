@@ -30,17 +30,22 @@ const numInput = ref('')
 const numResult = ref('')
 const strInput = ref('')
 const strOutput = ref('')
-const charDec = computed(() => charInput.value ? String(charInput.value.charCodeAt(0)) : '')
-const charHex = computed(() => charInput.value ? '0x' + charInput.value.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0') : '')
-const charBin = computed(() => charInput.value ? '0b' + charInput.value.charCodeAt(0).toString(2).padStart(8, '0') : '')
+const charCode = computed(() => charInput.value.charCodeAt(0))
+const charDec = computed(() => charCode.value <= 127 ? String(charCode.value) : '')
+const charHex = computed(() => charDec.value ? '0x' + charCode.value.toString(16).toUpperCase().padStart(2, '0') : '')
+const charBin = computed(() => charDec.value ? '0b' + charCode.value.toString(2).padStart(8, '0') : '')
+const nonAscii = computed(() => /[^\x00-\x7f]/.test(strInput.value))
+watch(strInput, () => { strOutput.value = '' })
+watch(numInput, () => { numResult.value = '' })
 function numToChar() {
-  const n = parseInt(numInput.value, 10)
+  const text = numInput.value.trim()
+  const n = /^\d+$/.test(text) ? Number(text) : NaN
   if (isNaN(n) || n < 0 || n > 127) { numResult.value = n > 127 ? '超出范围 (0-127)' : '无效输入'; return }
   if (n >= 32 && n < 127) { numResult.value = String.fromCharCode(n) }
   else { numResult.value = `(控制字符: ${ctrlChars[n] || ''})` }
 }
 function strToAscii() {
-  strOutput.value = strInput.value ? Array.from(strInput.value).map(c => c.charCodeAt(0)).join(' ') : ''
+  strOutput.value = nonAscii.value ? '' : Array.from(strInput.value, c => c.charCodeAt(0)).join(' ')
 }
 </script>
 
@@ -73,6 +78,7 @@ function strToAscii() {
       <div class="form-row">
         <label>字符:</label>
         <input v-model="charInput" maxlength="1" placeholder="输入一个字符" style="width:80px" />
+        <span v-if="charCode > 127" role="alert" style="color:var(--danger)">仅支持 ASCII 字符（0–127）</span>
       </div>
       <div class="form-row">
         <label>十进制:</label>
@@ -104,7 +110,8 @@ function strToAscii() {
       <div class="form-row">
         <label>字符串:</label>
         <input v-model="strInput" placeholder="Hello World" style="width:220px" />
-        <button class="btn btn-primary btn-sm" @click="strToAscii">→ ASCII</button>
+        <button class="btn btn-primary btn-sm" @click="strToAscii" :disabled="nonAscii">→ ASCII</button>
+        <span v-if="nonAscii" role="alert" style="color:var(--danger)">包含非 ASCII 字符</span>
       </div>
       <div class="form-row">
         <input :value="strOutput" readonly class="mono" style="width:340px;background:var(--bg-secondary)" />

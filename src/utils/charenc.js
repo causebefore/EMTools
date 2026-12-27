@@ -1,4 +1,4 @@
-function bytesToHex(bytes) {
+export function bytesToHex(bytes) {
   return Array.from(bytes, (byte) => byte.toString(16).toUpperCase().padStart(2, '0')).join(' ')
 }
 
