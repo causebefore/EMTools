@@ -104,26 +104,26 @@ function inferMemoryRegions(modules, memoryRegions, sections) {
 
   const flashUsed = totalCode + totalRo + totalRw
   const ramUsed = totalRw + totalZi
+  memoryRegions.push(...createInferredRegions(flashUsed, ramUsed))
+}
 
-  // 向上取整到 1KB 边界，确保 length >= used
+function createInferredRegions(flashUsed, ramUsed) {
   const flashLen = nextPow2(flashUsed, 0x10000) // 最小 64KB
   const ramLen = nextPow2(ramUsed, 0x8000)      // 最小 32KB
 
-  memoryRegions.push({
+  return [{
     name: 'FLASH',
     origin: 0x08000000,
     length: flashLen,
     used: flashUsed,
     attributes: 'rx'
-  })
-
-  memoryRegions.push({
+  }, {
     name: 'RAM',
     origin: 0x20000000,
     length: ramLen,
     used: ramUsed,
     attributes: 'rwx'
-  })
+  }]
 }
 
 /**
@@ -147,5 +147,6 @@ function nextPow2(value, minSize) {
 module.exports = {
   computeTotals,
   inferMemoryRegions,
+  createInferredRegions,
   nextPow2
 }

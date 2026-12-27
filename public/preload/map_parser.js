@@ -27,7 +27,8 @@ function detectFormat(content) {
     return 'Keil'
   }
 
-  if (upper.includes('IAR LINKER') || (upper.includes('ENTRY') && upper.includes('MODULE') && upper.includes('ADDRESS'))) {
+  if (/\bIAR (?:ELF )?LINKER\b/.test(upper) || /BYTES OF READONLY\s+CODE MEMORY/.test(upper) ||
+      (upper.includes('ENTRY') && upper.includes('MODULE') && upper.includes('ADDRESS'))) {
     return 'IAR'
   }
 

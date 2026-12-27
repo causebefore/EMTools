@@ -71,6 +71,10 @@
         </div>
       </div>
 
+      <p v-if="isIAR" style="margin: 0 0 12px; color: var(--text-muted); font-size: 12px;">
+        IAR 的 Flash 占用按 Code 和 RO Data 计算，RAM 占用按 RW Data 计算。总容量、空闲空间和占用比例为估算值。
+      </p>
+
       <!-- 选项卡 -->
       <div class="tabs" style="margin-bottom: 16px;">
         <button
@@ -188,7 +192,7 @@
                 <td class="mono" style="text-align: right;">{{ formatSize(mod.rw_data) }}</td>
                 <td class="mono" style="text-align: right;">{{ formatSize(mod.zi_data) }}</td>
                 <td class="mono" style="text-align: right; font-weight: 600; color: #4CAF50;">
-                  {{ formatSize(mod.code + mod.ro_data + mod.rw_data) }}
+                  {{ formatSize(moduleFlashSize(mod)) }}
                 </td>
                 <td class="mono" style="text-align: right; font-weight: 600;">
                   {{ formatSize(mod.code + mod.ro_data + mod.rw_data + mod.zi_data) }}
@@ -219,7 +223,7 @@
       <div v-show="activeTab === 3" class="tab-content">
         <div class="card" style="padding: 16px;">
           <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
-            Flash 占用 Top {{ topModules.length }} (Code + RO Data + RW Data)
+            Flash 占用 Top {{ topModules.length }} (Code + RO Data{{ isIAR ? '' : ' + RW Data' }})
           </div>
           <div class="bar-chart" style="display: flex; flex-direction: column; gap: 6px;">
             <div v-for="(mod, idx) in topModules" :key="mod.name" class="bar-row" style="display: flex; align-items: center; gap: 10px;">
@@ -500,12 +504,18 @@ const filteredSymbols = computed(() => {
   return list
 })
 
+const isIAR = computed(() => data.value?.formatType === 'IAR')
+
+function moduleFlashSize(mod) {
+  return (mod.code || 0) + (mod.ro_data || 0) + (isIAR.value ? 0 : mod.rw_data || 0)
+}
+
 const topModules = computed(() => {
   const mods = data.value?.modules || []
   return mods
     .map(m => ({
       ...m,
-      flashSize: (m.code || 0) + (m.ro_data || 0) + (m.rw_data || 0)
+      flashSize: moduleFlashSize(m)
     }))
     .sort((a, b) => b.flashSize - a.flashSize)
     .slice(0, 20)
@@ -594,6 +604,9 @@ function queryAddress() {
 
   // 解析地址
   let addrStr = addressQuery.value.trim()
+  if (isIAR.value && /^(?:0x)?[\da-f]{1,4}(?:'[\da-f]{4})+$/i.test(addrStr)) {
+    addrStr = addrStr.replaceAll("'", '')
+  }
   if (addrStr.startsWith('0x') || addrStr.startsWith('0X')) {
     addrStr = addrStr.substring(2)
   }
@@ -664,7 +677,7 @@ function drawMemoryLayout() {
   drawBar(ctx, 'FLASH', margin.left, flashY, barArea, barH, t.flashTotal, [
     { label: 'Code', size: t.code, color: '#4CAF50' },
     { label: 'RO', size: t.roData, color: '#2196F3' },
-    { label: 'RW', size: t.rwData, color: '#FF9800' },
+    { label: 'RW', size: isIAR.value ? 0 : t.rwData, color: '#FF9800' },
     { label: '空闲', size: Math.max(0, t.flashTotal - t.flashUsed), color: '#E0E0E0' }
   ])
 

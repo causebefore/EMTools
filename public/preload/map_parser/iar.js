@@ -1,217 +1,126 @@
 /**
  * IAR MAP 文件解析器
- * 从 map_parser.js 提取的独立模块
  * uTools preload 脚本，遵循 CommonJS 规范
  */
+const { computeTotals, createInferredRegions } = require('./utils')
 
-const { computeTotals, inferMemoryRegions } = require('./utils')
+// IAR 7 使用空格分组，IAR 9 使用撇号分组。地址和符号长度可带 0x 前缀。
+function parseIARNumber(value) {
+  return Number(value.replace(/['\s]/g, ''))
+}
 
-// ============================================================
-// IAR 解析器
-// ============================================================
+function parseModule(line, columns) {
+  const row = line.trim().match(/^(.+?)\s+(\d[\d' \t]*)$/)
+  if (!row) return null
+  const [, name, values] = row
 
-/**
- * 解析 IAR MAP 文件
- * @param {string} content
- * @returns {object} 统一格式的解析结果
- */
+  if (columns) {
+    // ILINK 的数字右对齐，零值可留空。按表头位置切列，保留缺失的中间列。
+    const [codeStart, roStart, rwStart] = columns
+    const cells = [line.slice(codeStart, roStart), line.slice(roStart, rwStart), line.slice(rwStart)].map(s => s.trim())
+    if (line.slice(0, codeStart).trim() === name && cells.every(cell => !cell || /^\d+(?:[ ']\d{3})*$/.test(cell))) {
+      const [code, ro_data, rw_data] = cells.map(parseIARNumber)
+      return { name, code, ro_data, rw_data, zi_data: 0 }
+    }
+  }
+
+  // 非定宽表的三个数字必须各自完整，只有单个空格或撇号后接三位数字才属于同一数。
+  const match = values.match(/^(\d+(?:[ ']\d{3})*)\s+(\d+(?:[ ']\d{3})*)\s+(\d+(?:[ ']\d{3})*)$/)
+  if (!match) return null
+  const [code, second, third] = match.slice(1).map(parseIARNumber)
+  // 旧表头为 Code Data Const，ILINK 为 ro code / ro data / rw data。
+  return { name, code, ro_data: columns ? second : third, rw_data: columns ? third : second, zi_data: 0 }
+}
+
+function parseEntry(line) {
+  const match = line.match(/^(.+?)\s+(0x[\da-f']+)(?:\s+(0x[\da-f']+|\d+(?:[ ']\d{3})*))?(?:\s+(\S+)\s+(\S+))?(?:\s.*)?$/i)
+  if (!match) return null
+  const [, name, address, size, kind, visibility] = match
+  if (name.startsWith('__')) return null
+
+  let type = '数据'
+  if (/^Code$/i.test(kind)) type = '函数'
+  if (/^Data$/i.test(kind)) type = '变量'
+  if (/^Const$/i.test(kind)) type = '常量'
+
+  let scope = 'Global'
+  if (/^(Lc|Local)$/i.test(visibility)) scope = 'Local'
+  if (/^(St|Static)$/i.test(visibility)) scope = 'Static'
+
+  return {
+    name,
+    address: parseIARNumber(address),
+    size: size ? parseIARNumber(size) : 0,
+    section: '',
+    type,
+    scope
+  }
+}
+
 function parseIAR(content) {
   const symbols = []
-  const sections = []
   const modules = []
-  const memoryRegions = []
-
+  const summary = {}
+  let section = ''
+  let columns
+  let grandTotal
   const lines = content.split(/\r?\n/)
-
-  // 状态标志
-  let inModuleSummary = false
-  let inEntryList = false
-  let moduleHeaderPassed = false
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    const trimmed = line.trim()
+    const text = line.trim()
+    if (!text || /^[*=-]+$/.test(text)) continue
 
-    // 跳过空行和纯分隔线
-    if (!trimmed) continue
-    if (/^[\*=\-]{3,}$/.test(trimmed)) continue
-
-    // === 段检测 ===
-    if (/^\*\*\*\s*MODULE\s+SUMMARY/i.test(trimmed)) {
-      inModuleSummary = true
-      inEntryList = false
-      moduleHeaderPassed = false
+    if (text.startsWith('***')) {
+      section = text.replace(/^\*+|\*+$/g, '').trim().toUpperCase()
       continue
     }
 
-    if (/^\*\*\*\s*ENTRY\s+LIST/i.test(trimmed)) {
-      inModuleSummary = false
-      inEntryList = true
+    const memory = text.match(/^([\d' ]+)\s+bytes? of (readonly|readwrite)\s+(code|data) memory\b/i)
+    if (memory) {
+      const [, value, access, kind] = memory
+      if (/^readonly$/i.test(access)) {
+        summary[/^code$/i.test(kind) ? 'code' : 'roData'] = parseIARNumber(value)
+      } else if (/^data$/i.test(kind)) {
+        summary.rwData = parseIARNumber(value)
+      }
       continue
     }
 
-    if (/^\*\*\*\s*RUNTIME\s+MODULE/i.test(trimmed) ||
-        /^\*\*\*\s*END\s+OF/i.test(trimmed) ||
-        /^\*\*\*\s*ERROR/i.test(trimmed)) {
-      inModuleSummary = false
-      inEntryList = false
-      continue
-    }
-
-    // === MODULE SUMMARY 段 ===
-    if (inModuleSummary) {
-      // 跳过表头行
-      if (/Module\s+Code\s+Data\s+Const/i.test(trimmed) ||
-          /^Module\s+Code/i.test(trimmed) ||
-          /^[-]+\s+[-]+\s+[-]+/.test(trimmed)) {
-        moduleHeaderPassed = true
+    if (section === 'MODULE SUMMARY') {
+      if (/^Module\s+/i.test(text)) {
+        const header = line.toLowerCase()
+        columns = ['ro code', 'ro data', 'rw data'].map(label => header.indexOf(label))
+        if (columns.includes(-1)) columns = null
         continue
       }
+      if (columns === undefined || /^Total:/i.test(text)) continue
 
-      // Total 行
-      if (/^Total:/i.test(trimmed)) continue
-
-      if (moduleHeaderPassed) {
-        // 格式: ModuleName  Code  DATA  CONST
-        // 数字可能包含千位分隔符空格: 4 096, 65 536
-        // 更宽容的匹配
-        // 先尝试标准格式: name  num  num  num
-        const modMatch = trimmed.match(/^(\S+(?:\.\w+)?)\s+(\d[\d\s]*)\s+(\d[\d\s]*)\s+(\d[\d\s]*)$/)
-        if (modMatch) {
-          const objName = modMatch[1].trim()
-          const code = parseIARNumber(modMatch[2])
-          const data = parseIARNumber(modMatch[3])
-          const konst = parseIARNumber(modMatch[4])
-
-          modules.push({
-            name: objName,
-            code: code,
-            ro_data: konst,
-            rw_data: data,
-            zi_data: 0
-          })
-          continue
-        }
-
-        // 备选: 尝试更宽松的匹配（处理末尾可能有多余文字）
-        const modLooseMatch = trimmed.match(/^(\S+)\s+(\d[\d\s]*)\s+(\d[\d\s]*)\s+(\d[\d\s]*)/)
-        if (modLooseMatch) {
-          const objName = modLooseMatch[1].trim()
-          const code = parseIARNumber(modLooseMatch[2])
-          const data = parseIARNumber(modLooseMatch[3])
-          const konst = parseIARNumber(modLooseMatch[4])
-          if (/Totals$/i.test(objName) || /^\(incl\./i.test(objName)) continue
-
-          // 避免将其他内容当作模块
-          if (code > 0 || data > 0 || konst > 0) {
-            modules.push({
-              name: objName,
-              code: code,
-              ro_data: konst,
-              rw_data: data,
-              zi_data: 0
-            })
-            continue
-          }
-        }
+      const row = parseModule(line, columns)
+      if (!row) continue
+      if (/^Grand Total:$/i.test(row.name)) {
+        grandTotal = { code: row.code, roData: row.ro_data, rwData: row.rw_data }
+      } else {
+        modules.push(row)
       }
-    }
-
-    // === ENTRY LIST 段 ===
-    if (inEntryList) {
-      // 跳过表头
-      if (/^Entry/i.test(trimmed) || /^[-]+\s+[-]+/.test(trimmed)) continue
-
-      // 格式: name  addr  size  type  scope
-      // main   0x08000189  256  Code  Gb
-      // uart_init  0x08000400  48  Code  Lc
-      // 数字可能包含千位分隔符空格
-      const entryMatch = trimmed.match(/^(\S+)\s+0x([0-9a-fA-F]+)\s+(\d[\d\s]*)\s+(\S+)\s+(\S+)/)
-      if (entryMatch) {
-        const symName = entryMatch[1].trim()
-        const symAddr = parseInt(entryMatch[2], 16)
-        const symSize = parseIARNumber(entryMatch[3])
-        const symType = entryMatch[4].trim()
-        const symScope = entryMatch[5].trim()
-
-        // 跳过 __ 开头的内部符号
-        if (symName.startsWith('__')) continue
-
-        let type = '数据'
-        if (/Code/i.test(symType)) type = '函数'
-        if (/Data/i.test(symType)) type = '变量'
-        if (/Const/i.test(symType)) type = '常量'
-
-        let scope = 'Global'
-        if (/Lc|Local/i.test(symScope)) scope = 'Local'
-        if (/St|Static/i.test(symScope)) scope = 'Static'
-
-        symbols.push({
-          name: symName,
-          address: symAddr,
-          size: symSize,
-          section: '',
-          type: type,
-          scope: scope
-        })
-        continue
-      }
-
-      // 备选: 无 size 的条目
-      const entryFallback = trimmed.match(/^(\S+)\s+0x([0-9a-fA-F]+)/)
-      if (entryFallback) {
-        const symName = entryFallback[1].trim()
-        if (/[a-zA-Z_]/.test(symName) && !symName.startsWith('__')) {
-          if (!symbols.find(s => s.name === symName)) {
-            symbols.push({
-              name: symName,
-              address: parseInt(entryFallback[2], 16),
-              size: 0,
-              section: '',
-              type: '函数',
-              scope: 'Global'
-            })
-          }
-        }
-      }
+    } else if (section === 'ENTRY LIST') {
+      // 长符号名独占上一行，地址、大小和类型在下一行。
+      const entry = /^0x/i.test(text) ? lines[i - 1].trim() + ' ' + text : text
+      const symbol = parseEntry(entry)
+      if (symbol) symbols.push(symbol)
     }
   }
 
-  // 推断内存区域
-  inferMemoryRegions(modules, memoryRegions)
+  // 尾部统计优先，其次为 Grand Total，最后才从模块累加。
+  const totals = { ...computeTotals([], modules, []), ...grandTotal, ...summary }
+  // IAR 的 RW 包含栈、零初始化区等，初始化镜像已计入只读区。
+  totals.flashUsed = totals.code + totals.roData
+  totals.ramUsed = totals.rwData
+  const memoryRegions = createInferredRegions(totals.flashUsed, totals.ramUsed)
+  totals.flashTotal = memoryRegions[0].length
+  totals.ramTotal = memoryRegions[1].length
 
-  const totals = computeTotals(sections, modules, memoryRegions)
-
-  return {
-    formatType: 'IAR',
-    symbols,
-    sections,
-    modules,
-    memoryRegions,
-    totals
-  }
+  return { formatType: 'IAR', symbols, sections: [], modules, memoryRegions, totals }
 }
-
-// ============================================================
-// 辅助函数
-// ============================================================
-
-/**
- * 解析 IAR 格式的数字（可能包含空格千位分隔符）
- * 例如 "4 096" => 4096
- * @param {string} str
- * @returns {number}
- */
-function parseIARNumber(str) {
-  if (!str) return 0
-  // 移除所有空格
-  const cleaned = str.replace(/\s+/g, '')
-  const val = parseInt(cleaned, 10)
-  return isNaN(val) ? 0 : val
-}
-
-// ============================================================
-// 导出
-// ============================================================
 
 module.exports = { parseIAR }
