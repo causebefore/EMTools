@@ -1,11 +1,13 @@
 <script setup>
-import { ref, computed, inject } from 'vue'
+import { ref, computed, inject, watch } from 'vue'
 import { HASH_ALGOS, hashText, hashBytes, hexToBytes, base64ToBytes } from '../../utils/hash.js'
 
 const textInput = ref('')
 const selectedAlgo = ref('SHA-256')
 const hashResult = ref('')
+const hashError = ref('')
 const computing = ref(false)
+let inputVersion = 0
 
 const inputFormat = ref('string')
 const inputEncoding = ref('utf8')
@@ -25,31 +27,42 @@ const inputFormats = [
 
 const isStringMode = computed(() => inputFormat.value === 'string')
 
+watch([textInput, selectedAlgo, inputFormat, inputEncoding], () => {
+  inputVersion++
+  hashResult.value = ''
+  hashError.value = ''
+})
+
 // 文件哈希
 const filePath = ref('')
 const fileHashResults = ref({})
 const fileComputing = ref(false)
 
 async function calcHash() {
-  if (!textInput.value) { hashResult.value = ''; return }
+  if (!textInput.value) return
+  const version = inputVersion
   computing.value = true
+  hashError.value = ''
+  hashResult.value = ''
   try {
-    hashResult.value = await computeHash(textInput.value, selectedAlgo.value, inputFormat.value, inputEncoding.value)
+    const result = await computeHash(textInput.value, selectedAlgo.value, inputFormat.value, inputEncoding.value)
+    if (version === inputVersion) hashResult.value = result
   } catch (e) {
-    hashResult.value = '错误: ' + e.message
+    if (version === inputVersion) hashError.value = e.message
+  } finally {
+    computing.value = false
   }
-  computing.value = false
 }
 
 async function computeHash(input, algo, format, encoding) {
   if (format === 'hex') {
     const bytes = hexToBytes(input)
-    if (!bytes) return '无效 Hex 字符串'
+    if (!bytes) throw new Error('无效 Hex 字符串')
     return await hashBytes(bytes, algo)
   }
   if (format === 'base64') {
     const bytes = base64ToBytes(input)
-    if (!bytes) return '无效 Base64 字符串'
+    if (!bytes) throw new Error('无效 Base64 字符串')
     return await hashBytes(bytes, algo)
   }
   // string mode: encode with selected charset then hash
@@ -61,23 +74,24 @@ async function computeHash(input, algo, format, encoding) {
 }
 
 async function selectFile() {
+  if (fileComputing.value) return
+  fileComputing.value = true
   try {
     const result = await window.services.showOpenDialog({ properties: ['openFile'] })
     if (!result?.[0]) return
     filePath.value = result[0]
-    fileComputing.value = true
     const results = {}
     for (const algo of HASH_ALGOS) {
       try {
         results[algo.id] = await window.services.getFileHash(result[0], algo.id === 'md5' ? 'md5' : algo.id.toLowerCase().replace(/-/g, ''))
       } catch {
-        results[algo.id] = 'N/A'
+        results[algo.id] = null
       }
     }
     fileHashResults.value = results
-    fileComputing.value = false
   } catch (e) {
     fileHashResults.value = { error: e.message }
+  } finally {
     fileComputing.value = false
   }
 }
@@ -115,6 +129,7 @@ const copyText = inject('copyText', () => {})
         <input :value="hashResult" readonly class="mono" style="flex:1;background:var(--bg-secondary)" />
         <button class="copy-btn" @click="copyText(hashResult)" v-if="hashResult">复制</button>
       </div>
+      <div v-if="hashError" role="alert" style="color:var(--danger)">{{ hashError }}</div>
     </div>
 
     <!-- 文件哈希 -->
@@ -123,10 +138,11 @@ const copyText = inject('copyText', () => {})
       <div class="form-row">
         <label>文件:</label>
         <input :value="filePath" readonly placeholder="选择文件..." style="flex:1;background:var(--bg-secondary)" />
-        <button class="btn btn-secondary" @click="selectFile">选择文件</button>
+        <button class="btn btn-secondary" @click="selectFile" :disabled="fileComputing">选择文件</button>
       </div>
       <div v-if="fileComputing" style="color:var(--text-secondary);padding:8px 0">计算中...</div>
-      <table v-if="Object.keys(fileHashResults).length && !fileComputing" class="data-table" style="max-width:600px;margin-top:8px">
+      <div v-else-if="fileHashResults.error" role="alert" style="color:var(--danger)">{{ fileHashResults.error }}</div>
+      <table v-else-if="Object.keys(fileHashResults).length" class="data-table" style="max-width:600px;margin-top:8px">
         <thead><tr><th>算法</th><th>哈希值</th><th></th></tr></thead>
         <tbody>
           <tr v-for="a in HASH_ALGOS" :key="a.id">

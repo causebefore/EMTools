@@ -127,8 +127,39 @@ export function crcGenerateCCode(presetName) {
   return lines.join('\n')
 }
 
+export function parseCrcParams(fields) {
+  const params = { ...fields }
+  for (const key of ['poly', 'init', 'xorOut']) {
+    const text = fields[key].trim()
+    const value = parseInt(text, 16)
+    if (!/^(?:0x)?[0-9a-f]+$/i.test(text) || value >= 2 ** params.width) {
+      throw new Error(`CRC 参数应为 ${params.width} 位以内的十六进制数`)
+    }
+    params[key] = value
+  }
+  return params
+}
+
 export function parseHexData(text) {
-  const cleaned = text.replace(/0x/gi, '').replace(/,/g, ' ').replace(/\n/g, ' ')
-  const parts = cleaned.split(/\s+/).filter(Boolean)
-  return parts.map(p => parseInt(p, 16)).filter(b => !isNaN(b) && b >= 0 && b <= 255)
+  return text.split(/[\s,]+/).filter(Boolean).map((part, index) => {
+    if (!/^(?:0x)?[0-9a-f]{1,2}$/i.test(part)) {
+      throw new Error(`第 ${index + 1} 个字节无效（${part}），请用空格或逗号分隔十六进制字节`)
+    }
+    return parseInt(part, 16)
+  })
+}
+
+export function crcByteRange(bytes, offsetText = '', lengthText = '') {
+  const offset = offsetText.trim() || '0'
+  const length = lengthText.trim()
+  const integer = /^(?:0x[0-9a-f]+|\d+)$/i
+  if (!integer.test(offset) || (length && !integer.test(length))) {
+    throw new Error('偏移和长度应为十进制或 0x 开头的非负整数')
+  }
+  const start = Number(offset)
+  const end = length ? start + Number(length) : bytes.length
+  if (start > bytes.length || end > bytes.length) {
+    throw new Error('指定范围超出文件大小')
+  }
+  return bytes.subarray(start, end)
 }
